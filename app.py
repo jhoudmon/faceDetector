@@ -123,12 +123,6 @@ def numbered(photo_id, day):
     return send_file(result, mimetype='image/jpeg', download_name=f'{photo_id}_numerotee.jpg')
 
 
-@app.get('/photo/<photo_id>/<day>/numerotee/<int:increment>')
-def numbered_with_increment(photo_id, day, increment):
-    """Anciens liens, du temps où l'on choisissait un incrément : la numérotation va désormais de 1 en 1."""
-    return redirect(f'/photo/{photo_id}/{day}/numerotee', code=301)
-
-
 @app.errorhandler(PhotoError)
 def photo_error(error):
     return render_template('erreur.html', message=error.message), error.status
