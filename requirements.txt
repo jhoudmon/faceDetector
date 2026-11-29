@@ -2,7 +2,7 @@
 flask==3.1.3
 gunicorn==27.0.1
 # 4.12 : la version essayée le 29/11/2026 (détection et déterminisme) ; une version majeure se valide sur des photos
-opencv-python-headless==4.12.0.88
-numpy==2.2.6
+opencv-python-headless==5.1.0.95
+numpy==2.5.5
 pillow==13.0.0
 python-magic==0.4.27
