@@ -1,0 +1,15 @@
+# Image de base (Python sur Debian) et bibliothèques Python, en versions exactes : une pull request par nouvelle
+# version, à reconstruire et envoyer au NAS (ninapsy-app, deploy/README.md, « Numérotation des photos »).
+version: 2
+updates:
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: monthly
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      python:
+        patterns: ["*"]
