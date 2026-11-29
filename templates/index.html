@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="fr">
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>Numérotation de vos photos de groupe</title>
+        <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.0.2/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-EVSTQN3/azprG1Anm3QDgpJLIm9Nao0Yz1ztcQTwFspd3yD65VohhpuuCOmLASjC" crossorigin="anonymous">
+    </head>
+    <body>
+        <div class="container py-3">
+            <div class="d-flex justify-content-between align-items-start">
+                <h1>Numérotation de vos photos de groupe</h1>
+                <a class="btn btn-outline-secondary btn-sm" href="/oauth2/sign_out">Se déconnecter</a>
+            </div>
+            <p class="lead">
+                L'outil proposé sur cette page numérote les visages de vos photos de groupe. Transférez votre photo :
+                vous obtenez aussitôt sa version numérotée, que vous pouvez enregistrer.
+            </p>
+            <div class="alert alert-info" role="alert">
+                <ul class="mb-0">
+                    <li>Les photos transférées sont <strong>supprimées au bout de {{ retention }} jours</strong>. D'ici là,
+                        le lien de la photo numérotée reste valable : en cas de souci de numérotation, vous pouvez me le
+                        transmettre.</li>
+                    <li>La numérotation d'une photo <strong>ne change pas</strong> : vous retrouverez toujours les mêmes
+                        numéros. Pour profiter d'une amélioration de l'outil, transférez-la de nouveau.</li>
+                    <li>Photos JPEG ou PNG, de {{ max_mb }} Mo et {{ max_megapixels }} millions de pixels au plus.</li>
+                </ul>
+            </div>
+            <form action="/upload" method="post" enctype="multipart/form-data">
+                <div class="mb-3">
+                    <label for="input" class="form-label">Photo</label>
+                    <input class="form-control" type="file" name="input" id="input" accept=".jpg, .jpeg, .png" required>
+                    <figure class="figure mt-2">
+                        <img src="data:," class="figure-img img-fluid rounded" alt="" id="preview">
+                    </figure>
+                </div>
+                <button type="submit" class="btn btn-primary">Valider</button>
+            </form>
+        </div>
+        <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.0.2/dist/js/bootstrap.bundle.min.js" integrity="sha384-MrcW6ZMFYlzcLA8Nl+NtUVF0sA7MsXsP1UyJoMp4YLEuNSfAP+JcXn/tWtIaxVXM" crossorigin="anonymous"></script>
+        <script src="/static/index.js"></script>
+    </body>
+</html>

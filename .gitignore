@@ -1,2 +1,4 @@
 site-packages/
 .vscode/
+__pycache__/
+*.pyc
