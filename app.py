@@ -1,13 +1,17 @@
-"""faceDetector : détection des visages pour l'outil « Photos de groupe » (Flask, servi par gunicorn, gunicorn.conf.py).
+"""faceDetector : version en ligne de l'outil « Photos de groupe » (Flask, servi par gunicorn, gunicorn.conf.py).
 
+GET / sert l'outil (le fichier unique de group-photo-labeler, mis dans l'image), avec la balise qui le déclare en ligne :
+adresses de détection et de déconnexion. Sans cette balise, l'outil est la version locale, qui n'appelle aucun service.
 L'outil envoie la photo à POST /detection?orientation=N (orientation EXIF telle qu'il l'a lue, 1 par défaut) et reçoit
 les cadres des visages dans l'image affichée ; la photo est traitée en mémoire et n'est
 jamais écrite sur disque. L'accès est contrôlé en amont par oauth2-proxy (Keycloak).
 """
 
 import io
+import json
+import os
 
-from flask import Flask, jsonify, request
+from flask import Flask, Response, jsonify, request
 from PIL import Image
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 
@@ -18,6 +22,23 @@ MAX_PIXELS = 100_000_000
 # Formats reconnus à leurs premiers octets, et types déclarés acceptés : un type image/* oblige le navigateur à demander
 # l'accord du serveur avant un envoi depuis un autre site (accord jamais donné), en plus du cookie de connexion
 SIGNATURES = {'image/jpeg': b'\xff\xd8\xff', 'image/png': b'\x89PNG\r\n\x1a\n'}
+
+TOOL_FILE = os.environ.get('TOOL_FILE', '/app/outil/photos-de-groupe.html')
+ONLINE_TAG_ID = 'photos-de-groupe-en-ligne'
+ONLINE = {'detection': '/detection', 'signOut': '/oauth2/sign_out'}
+
+
+def online_tool(path):
+    """Page de l'outil avec sa déclaration de version en ligne, juste avant </head>"""
+    with open(path, encoding='utf-8') as file:
+        page = file.read()
+    if page.count('</head>') != 1:
+        raise RuntimeError(f"{path} : fin d'en-tête introuvable, l'outil ne peut pas être déclaré en ligne")
+    tag = f'<script type="application/json" id="{ONLINE_TAG_ID}">{json.dumps(ONLINE)}</script>'
+    return page.replace('</head>', tag + '</head>')
+
+
+TOOL = online_tool(TOOL_FILE)
 
 app = Flask(__name__)
 app.config['MAX_CONTENT_LENGTH'] = MAX_UPLOAD_MB * 1024 * 1024
@@ -30,6 +51,16 @@ class PhotoError(Exception):
         super().__init__(message)
         self.status = status
         self.message = message
+
+
+@app.get('/')
+def tool():
+    response = Response(TOOL, mimetype='text/html')
+    # Toujours la version de l'image en service, jamais une copie gardée par le navigateur
+    response.headers['Cache-Control'] = 'no-cache'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    return response
 
 
 @app.post('/detection')

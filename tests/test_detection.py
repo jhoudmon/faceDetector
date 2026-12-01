@@ -27,6 +27,17 @@ def jpeg(image, **options):
     return buffer.getvalue()
 
 
+class ToolTest(unittest.TestCase):
+    def test_tool_is_served_declared_online(self):
+        response = app.test_client().get('/')
+        self.assertEqual(200, response.status_code)
+        self.assertEqual('no-cache', response.headers['Cache-Control'])
+        page = response.get_data(as_text=True)
+        self.assertIn('<title>Photos de groupe</title>', page)
+        self.assertIn('<script type="application/json" id="photos-de-groupe-en-ligne">'
+                      '{"detection": "/detection", "signOut": "/oauth2/sign_out"}</script></head>', page)
+
+
 class DetectionTest(unittest.TestCase):
     def setUp(self):
         self.client = app.test_client()
