@@ -1,6 +1,6 @@
 # Numérotation des visages de photos de groupe, construite sur le poste de développement puis envoyée au NAS
 # (ninapsy-app, deploy/README.md, « Numérotation des photos »). Images de base en version exacte, suivies par Dependabot.
-FROM python:3.13.18-slim-trixie
+FROM python:3.15.2-slim-trixie
 
 # exiftool (copie des métadonnées), libmagic (type réel des fichiers reçus) : versions à jour de Debian
 RUN apt-get update && apt-get install -y --no-install-recommends libimage-exiftool-perl libmagic1 \
