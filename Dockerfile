@@ -1,10 +1,6 @@
-# Numérotation des visages de photos de groupe, construite sur le poste de développement puis envoyée au NAS
-# (ninapsy-app, deploy/README.md, « Numérotation des photos »). Images de base en version exacte, suivies par Dependabot.
+# Détection des visages pour l'outil « Photos de groupe », construite sur le poste de développement puis envoyée au NAS
+# (ninapsy-app, deploy/README.md, « Photos de groupe »). Images de base en version exacte, suivies par Dependabot.
 FROM python:3.13.18-slim-trixie
-
-# exiftool (copie des métadonnées), libmagic (type réel des fichiers reçus) : versions à jour de Debian
-RUN apt-get update && apt-get install -y --no-install-recommends libimage-exiftool-perl libmagic1 \
-    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 COPY requirements.txt ./
@@ -16,11 +12,9 @@ ADD --chmod=644 --checksum=sha256:8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4
     /app/models/face_detection_yunet_2023mar.onnx
 RUN chmod 755 /app/models
 
-COPY app.py numbering.py gunicorn.conf.py ./
-COPY templates templates
-COPY static static
+COPY app.py detection.py gunicorn.conf.py ./
 
-RUN useradd -u 1001 -M -s /usr/sbin/nologin facedetector && mkdir -p /var/storage && chown facedetector /var/storage
+RUN useradd -u 1001 -M -s /usr/sbin/nologin facedetector
 USER facedetector
 
 # OpenCV : fils de calcul en attente passive (pas d'attente active qui consomme du processeur au repos), au plus deux
