@@ -1,7 +1,9 @@
 """faceDetector : version en ligne de l'outil « Photos de groupe » (Flask, servi par gunicorn, gunicorn.conf.py).
 
 GET / sert l'outil (le fichier unique de group-photo-labeler, mis dans l'image), avec la balise qui le déclare en ligne :
-adresses de détection et de déconnexion. Sans cette balise, l'outil est la version locale, qui n'appelle aucun service.
+adresses de détection, de déconnexion et, si Immich est déclaré (IMMICH_URL), du relais de consultation
+(consultation.py), qui fait paraître la fabrication des liens de consultation. Sans cette balise, l'outil est la version
+locale, qui n'appelle aucun service.
 L'outil envoie la photo à POST /detection?orientation=N (orientation EXIF telle qu'il l'a lue, 1 par défaut) et reçoit
 les cadres des visages dans l'image affichée ; la photo est traitée en mémoire et n'est
 jamais écrite sur disque. L'accès est contrôlé en amont par oauth2-proxy (Keycloak).
@@ -15,6 +17,7 @@ from flask import Flask, Response, jsonify, request
 from PIL import Image
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 
+import consultation
 import detection
 
 MAX_UPLOAD_MB = 50
@@ -25,23 +28,31 @@ SIGNATURES = {'image/jpeg': b'\xff\xd8\xff', 'image/png': b'\x89PNG\r\n\x1a\n'}
 
 TOOL_FILE = os.environ.get('TOOL_FILE', '/app/outil/photos-de-groupe.html')
 ONLINE_TAG_ID = 'photos-de-groupe-en-ligne'
-ONLINE = {'detection': '/detection', 'signOut': '/oauth2/sign_out'}
 
 
-def online_tool(path):
-    """Page de l'outil avec sa déclaration de version en ligne, juste avant </head>"""
+def read_tool(path):
     with open(path, encoding='utf-8') as file:
         page = file.read()
     if page.count('</head>') != 1:
         raise RuntimeError(f"{path} : fin d'en-tête introuvable, l'outil ne peut pas être déclaré en ligne")
-    tag = f'<script type="application/json" id="{ONLINE_TAG_ID}">{json.dumps(ONLINE)}</script>'
+    return page
+
+
+def declared(page, tag_id, declaration):
+    """Page de l'outil avec une balise de déclaration, juste avant </head>"""
+    tag = f'<script type="application/json" id="{tag_id}">{json.dumps(declaration)}</script>'
     return page.replace('</head>', tag + '</head>')
 
 
-TOOL = online_tool(TOOL_FILE)
+TOOL = read_tool(TOOL_FILE)
 
 app = Flask(__name__)
 app.config['MAX_CONTENT_LENGTH'] = MAX_UPLOAD_MB * 1024 * 1024
+# Immich, pour la consultation : adresse sur le réseau interne, et adresse publique (reconnaître un lien collé) ;
+# sans IMMICH_URL, pas de consultation
+app.config['IMMICH_URL'] = os.environ.get('IMMICH_URL', '')
+app.config['IMMICH_PUBLIC_URL'] = os.environ.get('IMMICH_PUBLIC_URL', '')
+app.register_blueprint(consultation.blueprint)
 # Garde-fou supplémentaire de Pillow contre les bombes de décompression
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 
@@ -55,7 +66,10 @@ class PhotoError(Exception):
 
 @app.get('/')
 def tool():
-    response = Response(TOOL, mimetype='text/html')
+    declaration = {'detection': '/detection', 'signOut': '/oauth2/sign_out'}
+    if consultation.enabled():
+        declaration['consultation'] = '/consultation'
+    response = Response(declared(TOOL, ONLINE_TAG_ID, declaration), mimetype='text/html')
     # Toujours la version de l'image en service, jamais une copie gardée par le navigateur
     response.headers['Cache-Control'] = 'no-cache'
     response.headers['X-Content-Type-Options'] = 'nosniff'
