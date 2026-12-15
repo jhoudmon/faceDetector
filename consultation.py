@@ -13,11 +13,17 @@ du mot de passe (POST /consultation/connexion), une empreinte et non le mot de p
 Adresses (toutes en POST, corps JSON) :
     /consultation/partage     le partage : type, titre, expiration, téléchargement permis, photos (identifiants)
     /consultation/connexion   vérification du mot de passe → jeton
-    /consultation/xmp         blocs XMP bruts de photos (lus jusqu'au début de l'image), que l'outil interprète
+    /consultation/xmp         blocs XMP bruts de photos (lus jusqu'au début de l'image), que l'outil interprète, et
+                              visages reconnus par Immich (cadre, nom), que l'outil fusionne avec les siens
     /consultation/vignette    vignette d'une photo
     /consultation/photo       original d'une photo
 
 Refus : {"code": "…", "message": "…"} ; le code dit le cas, l'outil choisit le texte affiché selon l'écran.
+
+Visages d'Immich : Immich les cache aux liens de partage (liste « people » toujours vide) ; le relais les lit avec une
+clé d'API du propriétaire des photos, en lecture seule (IMMICH_API_KEY, lue dans IMMICH_API_KEY_FILE), seulement pour
+une photo dont il vient d'obtenir l'original par le partage (partage valable, photo comprise). Sans clé, ou photo
+refusée à la clé : aucun visage d'Immich, sans erreur.
 """
 
 import base64
@@ -39,6 +45,7 @@ MAX_HEAD_BYTES = 16 * 1024 * 1024  # métadonnées avant l'image : au-delà, la 
 MAX_ORIGINAL_BYTES = 200 * 1024 * 1024
 API_TIMEOUT = 10
 FILE_TIMEOUT = 30
+MAX_NAME_LENGTH = 200
 CHUNK = 64 * 1024
 
 SHARE_TOKEN_COOKIE = 'immich_shared_link_token'
@@ -73,6 +80,19 @@ def unavailable():
 def expired():
     return Refusal(410, 'lien-expire',
                    "Ce lien n'est plus valable. Demandez un nouveau lien à la personne qui vous l'a envoyé.")
+
+
+def read_api_key(path):
+    """Clé d'API d'Immich lue dans son fichier ; vide si le fichier n'est pas déclaré ou ne se lit pas"""
+    if not path:
+        return ''
+    try:
+        with open(path, encoding='utf-8') as file:
+            key = file.read().strip()
+    except OSError as error:
+        print(f"Clé d'API d'Immich illisible ({path}) : {error.strerror}", flush=True)
+        return ''
+    return key if KEY_PATTERN.fullmatch(key) else ''
 
 
 def enabled():
@@ -244,6 +264,47 @@ def listed_photos(share, info):
     return photos
 
 
+def immich_faces(photo_id):
+    """Visages d'une photo selon Immich, lus avec la clé d'API ; liste vide sans clé ou si Immich refuse"""
+    key = current_app.config.get('IMMICH_API_KEY')
+    if not key:
+        return []
+    url = f"{current_app.config['IMMICH_URL'].rstrip('/')}/api/faces?{urllib.parse.urlencode({'id': photo_id})}"
+    request_ = urllib.request.Request(url, headers={'Accept': 'application/json', 'x-api-key': key})
+    try:
+        with OPENER.open(request_, timeout=API_TIMEOUT) as response:
+            faces = json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        with error:
+            current_app.logger.warning("Visages refusés par Immich (%s)", error.code)
+        return []
+    except (urllib.error.URLError, OSError, ValueError) as error:
+        current_app.logger.warning("Visages d'Immich illisibles : %s", type(error).__name__)
+        return []
+    if not isinstance(faces, list):
+        return []
+    return [face for face in map(face_view, faces) if face is not None]
+
+
+def face_view(face):
+    """Visage d'Immich : identifiant, cadre rapporté à l'image redressée (0 à 1, coin haut gauche), nom ou vide"""
+    if not isinstance(face, dict) or not isinstance(face.get('id'), str) or not ID_PATTERN.fullmatch(face['id']):
+        return None
+    try:
+        width, height = float(face['imageWidth']), float(face['imageHeight'])
+        x1, y1, x2, y2 = (float(face[k]) for k in ('boundingBoxX1', 'boundingBoxY1', 'boundingBoxX2', 'boundingBoxY2'))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (width > 0 and height > 0 and 0 <= x1 < x2 <= width * 1.01 and 0 <= y1 < y2 <= height * 1.01):
+        return None
+    person = face.get('person')
+    name = person.get('name') if isinstance(person, dict) else None
+    name = name.strip()[:MAX_NAME_LENGTH] if isinstance(name, str) else ''
+    return {'id': face['id'], 'x': x1 / width, 'y': y1 / height,
+            'largeur': min(x2, width) / width - x1 / width, 'hauteur': min(y2, height) / height - y1 / height,
+            'nom': name}
+
+
 def too_many():
     return Refusal(422, 'trop-de-photos', f"Ce partage compte plus de {MAX_PHOTOS} photos.")
 
@@ -321,15 +382,17 @@ def xmp_blocks():
         try:
             with immich(f'/assets/{photo_id}/original', share, timeout=FILE_TIMEOUT) as response:
                 found = read_xmp(response)
+            # Original obtenu par le partage : la photo en fait partie, ses visages peuvent être demandés
+            faces = immich_faces(photo_id)
         except urllib.error.HTTPError as error:
             with error:
-                found = None
+                found, faces = None, []
         if found is None:
-            photos.append({'id': photo_id, 'lisible': False})
+            photos.append({'id': photo_id, 'lisible': False, 'visages': faces})
         else:
             fmt, blocks = found
             photos.append({'id': photo_id, 'lisible': True, 'format': fmt,
-                           'blocs': [base64.b64encode(b).decode('ascii') for b in blocks]})
+                           'blocs': [base64.b64encode(b).decode('ascii') for b in blocks], 'visages': faces})
     return no_store(jsonify(photos=photos))
 
 

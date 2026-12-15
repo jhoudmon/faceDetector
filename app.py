@@ -55,6 +55,9 @@ app.config['MAX_CONTENT_LENGTH'] = MAX_UPLOAD_MB * 1024 * 1024
 # sans IMMICH_URL, pas de consultation
 app.config['IMMICH_URL'] = os.environ.get('IMMICH_URL', '')
 app.config['IMMICH_PUBLIC_URL'] = os.environ.get('IMMICH_PUBLIC_URL', '')
+# Clé d'API d'Immich en lecture seule (visages reconnus, qu'Immich cache aux liens de partage), dans un fichier monté ;
+# sans elle, la consultation ne montre que les visages enregistrés dans les photos par l'outil
+app.config['IMMICH_API_KEY'] = consultation.read_api_key(os.environ.get('IMMICH_API_KEY_FILE', ''))
 app.register_blueprint(consultation.blueprint)
 # Garde-fou supplémentaire de Pillow contre les bombes de décompression
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS

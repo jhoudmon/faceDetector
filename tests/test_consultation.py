@@ -63,6 +63,19 @@ SHARES = {
                    'allowDownload': True, 'password': ''},
 }
 SLUGS = {'mariage-1958': 'cle-album'}
+API_KEY = 'cleApiLectureSeule'
+FACE_ID = '1f1f1f1f-1111-4222-8333-444444444444'
+# Visages d'Immich (GET /api/faces, clé d'API) : cadres en pixels de l'image redressée, comme Immich 3.4.2
+FACES = {JPEG_ID: [
+    {'id': FACE_ID, 'imageWidth': 1000, 'imageHeight': 724, 'boundingBoxX1': 47, 'boundingBoxY1': 345,
+     'boundingBoxX2': 74, 'boundingBoxY2': 380, 'person': {'name': ' Marie Curie '}},
+    {'id': '2f2f2f2f-1111-4222-8333-444444444444', 'imageWidth': 1000, 'imageHeight': 724, 'boundingBoxX1': 100,
+     'boundingBoxY1': 300, 'boundingBoxX2': 130, 'boundingBoxY2': 340, 'person': None},
+    {'id': 'pas-un-identifiant', 'imageWidth': 1000, 'imageHeight': 724, 'boundingBoxX1': 1, 'boundingBoxY1': 1,
+     'boundingBoxX2': 2, 'boundingBoxY2': 2},
+    {'id': '3f3f3f3f-1111-4222-8333-444444444444', 'imageWidth': 0, 'imageHeight': 724, 'boundingBoxX1': 1,
+     'boundingBoxY1': 1, 'boundingBoxX2': 2, 'boundingBoxY2': 2},
+]}
 
 
 class FakeImmich(BaseHTTPRequestHandler):
@@ -89,6 +102,12 @@ class FakeImmich(BaseHTTPRequestHandler):
         url = urllib.parse.urlsplit(self.path)
         query = urllib.parse.parse_qs(url.query)
         FakeImmich.requests.append((self.command, url.path, query, self.headers.get('Cookie')))
+        if url.path == '/api/faces':
+            if self.headers.get('x-api-key') != API_KEY:
+                return self.reply(401, {'message': 'Invalid API key'})
+            if query.get('id', [None])[0] not in FACES:
+                return self.reply(400, {'message': 'Not found or no asset.read access'})
+            return self.reply(200, FACES[query['id'][0]])
         key, share = self.share(query)
         if share is None:
             return self.reply(401, {'message': 'Invalid share key'})
@@ -143,12 +162,14 @@ class ConsultationTest(unittest.TestCase):
     def setUp(self):
         app.config['IMMICH_URL'] = f'http://127.0.0.1:{self.server.server_address[1]}'
         app.config['IMMICH_PUBLIC_URL'] = 'https://photos.exemple.test'
+        app.config['IMMICH_API_KEY'] = API_KEY
         FakeImmich.requests = []
         self.client = app.test_client()
 
     def tearDown(self):
         app.config['IMMICH_URL'] = ''
         app.config['IMMICH_PUBLIC_URL'] = ''
+        app.config['IMMICH_API_KEY'] = ''
 
     def post(self, path, body):
         return self.client.post(f'/consultation/{path}', json=body)
@@ -279,7 +300,48 @@ class ConsultationTest(unittest.TestCase):
         self.assertTrue(base64.b64decode(jpeg['blocs'][1]).startswith(consultation.EXTENDED_XMP_HEADER))
         self.assertEqual(('png', 1), (png['format'], len(png['blocs'])))
         self.assertTrue(base64.b64decode(png['blocs'][0]).endswith(XMP))
-        self.assertEqual({'id': UNKNOWN_ID, 'lisible': False}, unknown)
+        self.assertEqual({'id': UNKNOWN_ID, 'lisible': False, 'visages': []}, unknown)
+
+    # --- Visages d'Immich ---
+
+    def test_immich_faces_come_with_the_metadata(self):
+        jpeg, png = self.post('xmp', {'partage': {'cle': 'cle-album'}, 'photos': [JPEG_ID, PNG_ID]}).get_json()['photos']
+        named, unnamed = jpeg['visages']
+        self.assertEqual({'id': FACE_ID, 'nom': 'Marie Curie'}, {k: named[k] for k in ('id', 'nom')})
+        for got, expected in zip((named['x'], named['y'], named['largeur'], named['hauteur']),
+                                 (0.047, 345 / 724, 0.027, 35 / 724)):
+            self.assertAlmostEqual(expected, got)
+        self.assertEqual('', unnamed['nom'])
+        self.assertEqual([], png['visages'])  # Immich refuse cette photo à la clé : aucun visage, sans erreur
+        faces = [r for r in FakeImmich.requests if r[1] == '/api/faces']
+        self.assertEqual(2, len(faces))
+        self.assertNotIn('key', faces[0][2])  # la clé du partage ne va pas avec la clé d'API
+
+    def test_immich_faces_only_for_photos_of_the_share(self):
+        """Photo hors du partage (original refusé par le partage) : ses visages ne sont pas demandés."""
+        photo = self.post('xmp', {'partage': {'cle': 'cle-album'}, 'photos': [UNKNOWN_ID]}).get_json()['photos'][0]
+        self.assertEqual([], photo['visages'])
+        self.assertNotIn('/api/faces', [r[1] for r in FakeImmich.requests])
+
+    def test_without_api_key_no_immich_faces(self):
+        app.config['IMMICH_API_KEY'] = ''
+        jpeg = self.post('xmp', {'partage': {'cle': 'cle-album'}, 'photos': [JPEG_ID]}).get_json()['photos'][0]
+        self.assertEqual(([], 2), (jpeg['visages'], len(jpeg['blocs'])))
+        self.assertNotIn('/api/faces', [r[1] for r in FakeImmich.requests])
+
+    def test_refused_api_key_gives_no_faces(self):
+        app.config['IMMICH_API_KEY'] = 'cleRevoquee'
+        jpeg = self.post('xmp', {'partage': {'cle': 'cle-album'}, 'photos': [JPEG_ID]}).get_json()['photos'][0]
+        self.assertEqual([], jpeg['visages'])
+
+    def test_api_key_file(self):
+        import tempfile
+        with tempfile.NamedTemporaryFile('w', suffix='.key') as file:
+            file.write(API_KEY + '\n')
+            file.flush()
+            self.assertEqual(API_KEY, consultation.read_api_key(file.name))
+        self.assertEqual('', consultation.read_api_key('/inexistant/immich.key'))
+        self.assertEqual('', consultation.read_api_key(''))
 
     def test_xmp_batch_is_bounded(self):
         ids = [JPEG_ID] * (consultation.MAX_XMP_BATCH + 1)
