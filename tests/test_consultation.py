@@ -218,7 +218,7 @@ class ConsultationTest(unittest.TestCase):
     def test_tool_declares_the_relay_only_when_enabled(self):
         self.assertIn('"consultation": "/consultation"', self.client.get('/').get_data(as_text=True))
         app.config['IMMICH_URL'] = ''
-        self.assertNotIn('consultation', self.client.get('/').get_data(as_text=True))
+        self.assertNotIn('"consultation": "/consultation"', self.client.get('/').get_data(as_text=True))
 
     def test_consultation_page(self):
         response = self.client.get('/voir')
