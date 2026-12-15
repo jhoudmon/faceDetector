@@ -1,8 +1,9 @@
 """faceDetector : version en ligne de l'outil « Photos de groupe » (Flask, servi par gunicorn, gunicorn.conf.py).
 
 GET / sert l'outil (le fichier unique de group-photo-labeler, mis dans l'image), avec la balise qui le déclare en ligne :
-adresses de détection, de déconnexion et, si Immich est déclaré (IMMICH_URL), du relais de consultation
-(consultation.py), qui fait paraître la fabrication des liens de consultation. Sans cette balise, l'outil est la version
+adresses de détection, de déconnexion et, si Immich est déclaré (IMMICH_URL) et pour le groupe maphoto-partage, du relais
+de consultation (consultation.py), qui fait paraître la fabrication des liens de consultation, et de l'édition des photos
+d'Immich (edition.py, avec la clé « édition »). Sans cette balise, l'outil est la version
 locale, qui n'appelle aucun service.
 GET /voir sert le même outil déclaré en consultation (balise du relais seulement) : la page qu'ouvre un lien de
 consultation, sans connexion (oauth2-proxy la laisse passer, avec /consultation/) ; le partage suit le « # » du lien.
@@ -21,6 +22,7 @@ from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 
 import consultation
 import detection
+import edition
 
 MAX_UPLOAD_MB = 50
 MAX_PIXELS = 100_000_000
@@ -58,7 +60,13 @@ app.config['IMMICH_PUBLIC_URL'] = os.environ.get('IMMICH_PUBLIC_URL', '')
 # Clé d'API d'Immich en lecture seule (visages reconnus, qu'Immich cache aux liens de partage), dans un fichier monté ;
 # sans elle, la consultation ne montre que les visages enregistrés dans les photos par l'outil
 app.config['IMMICH_API_KEY'] = consultation.read_api_key(os.environ.get('IMMICH_API_KEY_FILE', ''))
+# Clé d'API d'Immich « édition » (compléter les visages d'une photo d'Immich, groupe maphoto-partage : edition.py) ;
+# sans elle, pas d'édition
+app.config['IMMICH_EDIT_KEY'] = consultation.read_api_key(os.environ.get('IMMICH_EDIT_KEY_FILE', ''))
+# Dossier de la base (rangs des visages d'Immich, store.py), en écriture ; sans lui, rien n'est gardé
+app.config['DATA_DIR'] = os.environ.get('DATA_DIR', '')
 app.register_blueprint(consultation.blueprint)
+app.register_blueprint(edition.blueprint)
 # Garde-fou supplémentaire de Pillow contre les bombes de décompression
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 
@@ -73,8 +81,12 @@ class PhotoError(Exception):
 @app.get('/')
 def tool():
     declaration = {'detection': '/detection', 'signOut': '/oauth2/sign_out'}
-    if consultation.enabled():
+    # Fabrication des liens de consultation et édition des photos d'Immich : groupe maphoto-partage seulement (le
+    # serveur revérifie le groupe à chaque demande d'édition)
+    if consultation.enabled() and edition.member():
         declaration['consultation'] = '/consultation'
+        if edition.enabled():
+            declaration['edition'] = '/edition'
     return tool_page(declared(TOOL, ONLINE_TAG_ID, declaration))
 
 

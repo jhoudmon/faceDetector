@@ -15,7 +15,8 @@ Adresses (toutes en POST, corps JSON) :
     /consultation/connexion   vérification du mot de passe → jeton
     /consultation/xmp         blocs XMP bruts de photos (lus jusqu'au début de l'image), que l'outil interprète,
                               orientation EXIF (pour rapprocher ses visages de ceux d'Immich, mesurés sur l'image
-                              redressée) et visages reconnus par Immich (cadre, nom), que l'outil fusionne avec les siens
+                              redressée), visages reconnus par Immich (cadre, nom, rang corrigé dans l'outil, store.py),
+                              que l'outil fusionne avec les siens, et titre tiré de la description d'Immich
     /consultation/vignette    vignette d'une photo
     /consultation/photo       original d'une photo
 
@@ -36,6 +37,8 @@ import urllib.request
 from http.cookies import SimpleCookie
 
 from flask import Blueprint, Response, current_app, jsonify, request, stream_with_context
+
+import store
 
 blueprint = Blueprint('consultation', __name__, url_prefix='/consultation')
 
@@ -267,30 +270,77 @@ def listed_photos(share, info):
     return photos
 
 
-def immich_faces(photo_id):
-    """Visages d'une photo selon Immich, lus avec la clé d'API ; liste vide sans clé ou si Immich refuse"""
+def with_key(path, key, *, method='GET', data=None, timeout=API_TIMEOUT, **params):
+    """Réponse ouverte d'Immich pour une clé d'API (à fermer) ; urllib.error.HTTPError pour un refus, unavailable() si
+    Immich est injoignable"""
+    url = f"{current_app.config['IMMICH_URL'].rstrip('/')}/api{path}"
+    if params:
+        url += '?' + urllib.parse.urlencode(params)
+    headers = {'Accept': 'application/json', 'x-api-key': key}
+    if data is not None:
+        headers['Content-Type'] = 'application/json'
+        data = json.dumps(data).encode()
+    try:
+        return OPENER.open(urllib.request.Request(url, data=data, headers=headers, method=method), timeout=timeout)
+    except urllib.error.HTTPError:
+        raise
+    except (urllib.error.URLError, OSError) as error:
+        current_app.logger.warning('Immich injoignable : %s', error)
+        raise unavailable()
+
+
+def json_with_key(path, key, **options):
+    """JSON rendu par Immich pour une clé d'API ; urllib.error.HTTPError pour un refus, ValueError si illisible"""
+    with with_key(path, key, **options) as response:
+        body = response.read()
+    return json.loads(body) if body else None
+
+
+def read_only(path, default, **params):
+    """Lecture avec la clé d'API en lecture seule ; default sans clé, si Immich refuse ou ne répond pas"""
     key = current_app.config.get('IMMICH_API_KEY')
     if not key:
-        return []
-    url = f"{current_app.config['IMMICH_URL'].rstrip('/')}/api/faces?{urllib.parse.urlencode({'id': photo_id})}"
-    request_ = urllib.request.Request(url, headers={'Accept': 'application/json', 'x-api-key': key})
+        return default
     try:
-        with OPENER.open(request_, timeout=API_TIMEOUT) as response:
-            faces = json.loads(response.read())
+        return json_with_key(path, key, **params)
     except urllib.error.HTTPError as error:
         with error:
-            current_app.logger.warning("Visages refusés par Immich (%s)", error.code)
-        return []
-    except (urllib.error.URLError, OSError, ValueError) as error:
-        current_app.logger.warning("Visages d'Immich illisibles : %s", type(error).__name__)
-        return []
+            current_app.logger.warning("Lecture refusée par Immich (%s)", error.code)
+        return default
+    except (Refusal, ValueError) as error:
+        current_app.logger.warning("Lecture d'Immich impossible : %s", type(error).__name__)
+        return default
+
+
+def immich_faces(photo_id):
+    """Visages d'une photo selon Immich, lus avec la clé d'API ; liste vide sans clé ou si Immich refuse"""
+    faces = read_only('/faces', [], id=photo_id)
     if not isinstance(faces, list):
         return []
     return [face for face in map(face_view, faces) if face is not None]
 
 
+def description(photo_id):
+    """Titre d'une photo tiré de sa description dans Immich (clé d'API en lecture seule) ; vide sans description"""
+    asset = read_only(f'/assets/{photo_id}', {})
+    info = asset.get('exifInfo') if isinstance(asset, dict) else None
+    text = info.get('description') if isinstance(info, dict) else None
+    return title_of(text) if isinstance(text, str) else ''
+
+
+URL_IN_TEXT = re.compile(r'(?:https?://|www\.)\S+', re.IGNORECASE)
+MAX_TITLE_LENGTH = 300
+
+
+def title_of(text):
+    """Description sans ses adresses web, espaces et retours à la ligne ramenés à une espace"""
+    text = ' '.join(URL_IN_TEXT.sub(' ', text).split())
+    return text.strip(' -–—:;,|')[:MAX_TITLE_LENGTH].strip()
+
+
 def face_view(face):
-    """Visage d'Immich : identifiant, cadre rapporté à l'image redressée (0 à 1, coin haut gauche), nom ou vide"""
+    """Visage d'Immich : identifiant, cadre rapporté à l'image redressée (0 à 1, coin haut gauche), nom ou vide ;
+    personne (identifiant) et origine, que seul l'outil d'édition montre"""
     if not isinstance(face, dict) or not isinstance(face.get('id'), str) or not ID_PATTERN.fullmatch(face['id']):
         return None
     try:
@@ -303,9 +353,11 @@ def face_view(face):
     person = face.get('person')
     name = person.get('name') if isinstance(person, dict) else None
     name = name.strip()[:MAX_NAME_LENGTH] if isinstance(name, str) else ''
+    person_id = person.get('id') if isinstance(person, dict) else None
     return {'id': face['id'], 'x': x1 / width, 'y': y1 / height,
             'largeur': min(x2, width) / width - x1 / width, 'hauteur': min(y2, height) / height - y1 / height,
-            'nom': name}
+            'nom': name, 'personne': person_id if isinstance(person_id, str) and ID_PATTERN.fullmatch(person_id) else None,
+            'manuel': face.get('sourceType') == 'manual'}
 
 
 def too_many():
@@ -385,18 +437,29 @@ def xmp_blocks():
         try:
             with immich(f'/assets/{photo_id}/original', share, timeout=FILE_TIMEOUT) as response:
                 found = read_xmp(response)
-            # Original obtenu par le partage : la photo en fait partie, ses visages peuvent être demandés
-            faces = immich_faces(photo_id)
+            # Original obtenu par le partage : la photo en fait partie, ses visages et sa description peuvent être demandés
+            faces = visitor_faces(photo_id)
+            title = description(photo_id)
         except urllib.error.HTTPError as error:
             with error:
-                found, faces = None, []
+                found, faces, title = None, [], ''
         if found is None:
-            photos.append({'id': photo_id, 'lisible': False, 'visages': faces})
+            photos.append({'id': photo_id, 'lisible': False, 'visages': faces, 'titre': title})
         else:
             fmt, blocks, orientation = found
             photos.append({'id': photo_id, 'lisible': True, 'format': fmt, 'orientation': orientation,
-                           'blocs': [base64.b64encode(b).decode('ascii') for b in blocks], 'visages': faces})
+                           'blocs': [base64.b64encode(b).decode('ascii') for b in blocks], 'visages': faces,
+                           'titre': title})
     return no_store(jsonify(photos=photos))
+
+
+def visitor_faces(photo_id):
+    """Visages d'Immich montrés au visiteur : cadre, nom, rang corrigé dans l'outil s'il y en a un (personne et origine
+    ne regardent que l'outil d'édition)"""
+    faces = immich_faces(photo_id)
+    rows = store.rows_of(current_app.config.get('DATA_DIR', ''), photo_id, faces) if faces else {}
+    return [{k: face[k] for k in ('id', 'x', 'y', 'largeur', 'hauteur', 'nom')} | {'rang': rows.get(face['id'])}
+            for face in faces]
 
 
 @blueprint.post('/vignette')

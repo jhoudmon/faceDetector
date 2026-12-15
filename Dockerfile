@@ -19,7 +19,7 @@ ADD --chmod=644 --checksum=sha256:2e6fafb120e082e7e7d2a98a6eb8002ff1e8d60fb9845d
     /app/outil/photos-de-groupe.html
 RUN chmod 755 /app/outil
 
-COPY app.py consultation.py detection.py gunicorn.conf.py ./
+COPY app.py consultation.py detection.py edition.py store.py gunicorn.conf.py ./
 
 RUN useradd -u 1001 -M -s /usr/sbin/nologin facedetector
 USER facedetector

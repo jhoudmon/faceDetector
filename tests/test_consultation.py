@@ -239,9 +239,12 @@ class ConsultationTest(unittest.TestCase):
         self.assertEqual(404, self.share({'cle': 'cle-album'}).status_code)
 
     def test_tool_declares_the_relay_only_when_enabled(self):
-        self.assertIn('"consultation": "/consultation"', self.client.get('/').get_data(as_text=True))
-        app.config['IMMICH_URL'] = ''
+        # Fabrication des liens : groupe maphoto-partage seulement (groupes transmis par oauth2-proxy)
+        member = {'X-Forwarded-Groups': 'maphoto,maphoto-partage'}
+        self.assertIn('"consultation": "/consultation"', self.client.get('/', headers=member).get_data(as_text=True))
         self.assertNotIn('"consultation": "/consultation"', self.client.get('/').get_data(as_text=True))
+        app.config['IMMICH_URL'] = ''
+        self.assertNotIn('"consultation": "/consultation"', self.client.get('/', headers=member).get_data(as_text=True))
 
     def test_consultation_page(self):
         response = self.client.get('/voir')
@@ -302,7 +305,7 @@ class ConsultationTest(unittest.TestCase):
         self.assertTrue(base64.b64decode(jpeg['blocs'][1]).startswith(consultation.EXTENDED_XMP_HEADER))
         self.assertEqual(('png', 1, None), (png['format'], len(png['blocs']), png['orientation']))
         self.assertTrue(base64.b64decode(png['blocs'][0]).endswith(XMP))
-        self.assertEqual({'id': UNKNOWN_ID, 'lisible': False, 'visages': []}, unknown)
+        self.assertEqual({'id': UNKNOWN_ID, 'lisible': False, 'visages': [], 'titre': ''}, unknown)
 
     # --- Visages d'Immich ---
 
