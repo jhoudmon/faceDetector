@@ -4,6 +4,8 @@ GET / sert l'outil (le fichier unique de group-photo-labeler, mis dans l'image),
 adresses de détection, de déconnexion et, si Immich est déclaré (IMMICH_URL), du relais de consultation
 (consultation.py), qui fait paraître la fabrication des liens de consultation. Sans cette balise, l'outil est la version
 locale, qui n'appelle aucun service.
+GET /voir sert le même outil déclaré en consultation (balise du relais seulement) : la page qu'ouvre un lien de
+consultation, sans connexion (oauth2-proxy la laisse passer, avec /consultation/) ; le partage suit le « # » du lien.
 L'outil envoie la photo à POST /detection?orientation=N (orientation EXIF telle qu'il l'a lue, 1 par défaut) et reçoit
 les cadres des visages dans l'image affichée ; la photo est traitée en mémoire et n'est
 jamais écrite sur disque. L'accès est contrôlé en amont par oauth2-proxy (Keycloak).
@@ -28,6 +30,7 @@ SIGNATURES = {'image/jpeg': b'\xff\xd8\xff', 'image/png': b'\x89PNG\r\n\x1a\n'}
 
 TOOL_FILE = os.environ.get('TOOL_FILE', '/app/outil/photos-de-groupe.html')
 ONLINE_TAG_ID = 'photos-de-groupe-en-ligne'
+CONSULTATION_TAG_ID = 'photos-de-groupe-consultation'
 
 
 def read_tool(path):
@@ -69,10 +72,26 @@ def tool():
     declaration = {'detection': '/detection', 'signOut': '/oauth2/sign_out'}
     if consultation.enabled():
         declaration['consultation'] = '/consultation'
-    response = Response(declared(TOOL, ONLINE_TAG_ID, declaration), mimetype='text/html')
+    return tool_page(declared(TOOL, ONLINE_TAG_ID, declaration))
+
+
+@app.get('/voir')
+def consultation_page():
+    if not consultation.enabled():
+        return jsonify(message="Page introuvable."), 404
+    response = tool_page(declared(TOOL, CONSULTATION_TAG_ID, {'relais': '/consultation'}))
+    # Page ouverte sans connexion : ni indexée par les moteurs de recherche, ni gardée par un intermédiaire
+    response.headers['X-Robots-Tag'] = 'noindex, nofollow'
+    response.headers['Cache-Control'] = 'no-cache, private'
+    return response
+
+
+def tool_page(page):
+    response = Response(page, mimetype='text/html')
     # Toujours la version de l'image en service, jamais une copie gardée par le navigateur
     response.headers['Cache-Control'] = 'no-cache'
     response.headers['X-Content-Type-Options'] = 'nosniff'
+    # Aucune adresse transmise aux autres sites (la clé d'un lien de consultation suit le « # », jamais transmis)
     response.headers['Referrer-Policy'] = 'no-referrer'
     return response
 

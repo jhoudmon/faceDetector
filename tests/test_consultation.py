@@ -220,6 +220,18 @@ class ConsultationTest(unittest.TestCase):
         app.config['IMMICH_URL'] = ''
         self.assertNotIn('consultation', self.client.get('/').get_data(as_text=True))
 
+    def test_consultation_page(self):
+        response = self.client.get('/voir')
+        self.assertEqual(200, response.status_code)
+        page = response.get_data(as_text=True)
+        self.assertIn('<script type="application/json" id="photos-de-groupe-consultation">'
+                      '{"relais": "/consultation"}</script></head>', page)
+        self.assertNotIn('id="photos-de-groupe-en-ligne">', page)
+        self.assertEqual('noindex, nofollow', response.headers['X-Robots-Tag'])
+        self.assertEqual('no-referrer', response.headers['Referrer-Policy'])
+        app.config['IMMICH_URL'] = ''
+        self.assertEqual(404, self.client.get('/voir').status_code)
+
     # --- Mot de passe ---
 
     def test_protected_share_needs_the_password(self):
