@@ -13,8 +13,9 @@ du mot de passe (POST /consultation/connexion), une empreinte et non le mot de p
 Adresses (toutes en POST, corps JSON) :
     /consultation/partage     le partage : type, titre, expiration, téléchargement permis, photos (identifiants)
     /consultation/connexion   vérification du mot de passe → jeton
-    /consultation/xmp         blocs XMP bruts de photos (lus jusqu'au début de l'image), que l'outil interprète, et
-                              visages reconnus par Immich (cadre, nom), que l'outil fusionne avec les siens
+    /consultation/xmp         blocs XMP bruts de photos (lus jusqu'au début de l'image), que l'outil interprète,
+                              orientation EXIF (pour rapprocher ses visages de ceux d'Immich, mesurés sur l'image
+                              redressée) et visages reconnus par Immich (cadre, nom), que l'outil fusionne avec les siens
     /consultation/vignette    vignette d'une photo
     /consultation/photo       original d'une photo
 
@@ -59,6 +60,8 @@ ORIGINAL_TYPES = {'image/jpeg', 'image/png'}
 JPEG_SOI = b'\xff\xd8'
 XMP_HEADER = b'http://ns.adobe.com/xap/1.0/\0'
 EXTENDED_XMP_HEADER = b'http://ns.adobe.com/xmp/extension/\0'
+EXIF_HEADER = b'Exif\0\0'
+ORIENTATION_TAG = 0x0112
 PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
 PNG_XMP_KEYWORD = b'XML:com.adobe.xmp\0'
 
@@ -390,8 +393,8 @@ def xmp_blocks():
         if found is None:
             photos.append({'id': photo_id, 'lisible': False, 'visages': faces})
         else:
-            fmt, blocks = found
-            photos.append({'id': photo_id, 'lisible': True, 'format': fmt,
+            fmt, blocks, orientation = found
+            photos.append({'id': photo_id, 'lisible': True, 'format': fmt, 'orientation': orientation,
                            'blocs': [base64.b64encode(b).decode('ascii') for b in blocks], 'visages': faces})
     return no_store(jsonify(photos=photos))
 
@@ -468,16 +471,16 @@ def read_exactly(stream, size, budget):
 
 
 def read_xmp(stream):
-    """(« jpeg » | « png », blocs XMP bruts) ; None si le fichier n'est ni JPEG ni PNG lisible.
+    """(« jpeg » | « png », blocs XMP bruts, orientation EXIF ou None) ; None si le fichier n'est ni JPEG ni PNG lisible.
     Lit seulement les métadonnées qui précèdent l'image : JPEG jusqu'au début du balayage (SOS), PNG jusqu'au premier
     bloc d'image (IDAT). Blocs JPEG : contenu des segments APP1 XMP et XMP étendu ; PNG : contenu du bloc iTXt XMP."""
     budget = [MAX_HEAD_BYTES]
     try:
         start = read_exactly(stream, 2, budget)
         if start == JPEG_SOI:
-            return 'jpeg', jpeg_xmp(stream, budget)
+            return ('jpeg', *jpeg_xmp(stream, budget))
         if start + read_exactly(stream, 6, budget) == PNG_SIGNATURE:
-            return 'png', png_xmp(stream, budget)
+            return 'png', png_xmp(stream, budget), None  # PNG : orientation dans le XMP, lue par l'outil
     except ValueError:
         return None
     return None
@@ -485,6 +488,7 @@ def read_xmp(stream):
 
 def jpeg_xmp(stream, budget):
     blocks = []
+    orientation = None
     while True:
         marker = read_exactly(stream, 1, budget)
         if marker != b'\xff':
@@ -493,7 +497,7 @@ def jpeg_xmp(stream, budget):
         while code == 0xFF:  # octets de remplissage
             code = read_exactly(stream, 1, budget)[0]
         if code in (0xDA, 0xD9):  # début de l'image ou fin du fichier
-            return blocks
+            return blocks, orientation
         if 0xD0 <= code <= 0xD7 or code == 0x01:  # marqueurs sans longueur
             continue
         length = int.from_bytes(read_exactly(stream, 2, budget), 'big')
@@ -502,6 +506,26 @@ def jpeg_xmp(stream, budget):
         data = read_exactly(stream, length - 2, budget)
         if code == 0xE1 and (data.startswith(XMP_HEADER) or data.startswith(EXTENDED_XMP_HEADER)):
             blocks.append(data)
+        elif code == 0xE1 and data.startswith(EXIF_HEADER) and orientation is None:
+            orientation = exif_orientation(data[len(EXIF_HEADER):])
+
+
+def exif_orientation(tiff):
+    """Orientation (1 à 8) du premier répertoire EXIF ; None si absente ou illisible"""
+    try:
+        order = {b'II': 'little', b'MM': 'big'}[tiff[:2]]
+        offset = int.from_bytes(tiff[4:8], order)
+        count = int.from_bytes(tiff[offset:offset + 2], order)
+        for i in range(count):
+            entry = tiff[offset + 2 + 12 * i:offset + 14 + 12 * i]
+            if len(entry) < 12:
+                return None
+            if int.from_bytes(entry[:2], order) == ORIENTATION_TAG:
+                value = int.from_bytes(entry[8:10], order)
+                return value if 1 <= value <= 8 else None
+    except (KeyError, ValueError):
+        return None
+    return None
 
 
 def png_xmp(stream, budget):

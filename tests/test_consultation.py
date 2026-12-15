@@ -31,7 +31,9 @@ XMP = '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF/></x:xmpmeta>'.encode()
 
 def jpeg_with_xmp():
     buffer = io.BytesIO()
-    Image.new('RGB', (40, 30), 'white').save(buffer, format='JPEG')
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    Image.new('RGB', (40, 30), 'white').save(buffer, format='JPEG', exif=exif)
     data = buffer.getvalue()
     main = consultation.XMP_HEADER + XMP
     extended = consultation.EXTENDED_XMP_HEADER + b'0' * 32 + (3).to_bytes(4, 'big') + (0).to_bytes(4, 'big') + b'abc'
@@ -294,11 +296,11 @@ class ConsultationTest(unittest.TestCase):
         response = self.post('xmp', {'partage': {'cle': 'cle-album'}, 'photos': [JPEG_ID, PNG_ID, UNKNOWN_ID]})
         self.assertEqual(200, response.status_code)
         jpeg, png, unknown = response.get_json()['photos']
-        self.assertEqual(('jpeg', 2), (jpeg['format'], len(jpeg['blocs'])))
+        self.assertEqual(('jpeg', 2, 6), (jpeg['format'], len(jpeg['blocs']), jpeg['orientation']))
         import base64
         self.assertEqual(consultation.XMP_HEADER + XMP, base64.b64decode(jpeg['blocs'][0]))
         self.assertTrue(base64.b64decode(jpeg['blocs'][1]).startswith(consultation.EXTENDED_XMP_HEADER))
-        self.assertEqual(('png', 1), (png['format'], len(png['blocs'])))
+        self.assertEqual(('png', 1, None), (png['format'], len(png['blocs']), png['orientation']))
         self.assertTrue(base64.b64decode(png['blocs'][0]).endswith(XMP))
         self.assertEqual({'id': UNKNOWN_ID, 'lisible': False, 'visages': []}, unknown)
 
@@ -358,6 +360,12 @@ class ConsultationTest(unittest.TestCase):
         self.assertEqual(1, len(consultation.read_xmp(io.BytesIO(png[:idat + 4]))[1]))
         self.assertIsNone(consultation.read_xmp(io.BytesIO(b'GIF89a')))
         self.assertIsNone(consultation.read_xmp(io.BytesIO(data[:20])))
+
+    def test_exif_orientation(self):
+        big_endian = b'MM\0\x2a\0\0\0\x08\0\x01' + b'\x01\x12\0\x03\0\0\0\x01\0\x08\0\0' + b'\0\0\0\0'
+        self.assertEqual(8, consultation.exif_orientation(big_endian))
+        self.assertIsNone(consultation.exif_orientation(b'XX'))
+        self.assertIsNone(consultation.exif_orientation(b'II\x2a\0\xff\0\0\0'))
 
     def test_original_is_relayed_unchanged(self):
         response = self.post('photo', {'partage': {'cle': 'cle-album'}, 'photos': [JPEG_ID]})
