@@ -1,4 +1,4 @@
-"""Base de faceDetector (SQLite, un seul fichier) : rangs corrigés des visages d'Immich.
+"""Base de faceDetector (SQLite, un seul fichier) : rangs corrigés des visages d'Immich, suggestions des visiteurs.
 
 Immich n'a pas de rang : ceux que l'on corrige dans l'outil, sur une photo d'Immich, sont gardés ici, par identifiant de
 visage d'Immich, avec la position du cadre (0 à 1, coin haut gauche, image redressée) pour retrouver le visage si Immich
@@ -29,6 +29,29 @@ CREATE TABLE IF NOT EXISTS rangs (
     modifie TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS rangs_photo ON rangs (photo);
+CREATE TABLE IF NOT EXISTS suggestions (
+    id TEXT PRIMARY KEY,
+    cree TEXT NOT NULL,
+    sorte TEXT NOT NULL,          -- nommer, autre-nom, signaler
+    photo TEXT NOT NULL,
+    visage TEXT,                  -- visage d'Immich ; vide pour un visage signalé tant qu'il n'est pas créé
+    x REAL NOT NULL,
+    y REAL NOT NULL,
+    largeur REAL NOT NULL,
+    hauteur REAL NOT NULL,
+    nom TEXT NOT NULL,            -- nom proposé (peut être vide pour un visage signalé)
+    commentaire TEXT NOT NULL,
+    auteur TEXT NOT NULL,         -- nom déclaré par le visiteur, non vérifié
+    partage TEXT NOT NULL,        -- empreinte du partage (jamais sa clé)
+    visiteur TEXT NOT NULL,       -- empreinte de l'identifiant du visiteur (jamais l'identifiant)
+    etat TEXT NOT NULL,           -- attente, acceptee, traitee, refusee
+    traite TEXT,
+    personne TEXT,                -- personne d'Immich retenue
+    personne_nom TEXT,            -- son nom au moment du traitement (l'historique reste lisible)
+    vignette BLOB                 -- vignette du visage (JPEG), au cas où la photo disparaîtrait d'Immich
+);
+CREATE INDEX IF NOT EXISTS suggestions_etat ON suggestions (etat, photo);
+CREATE INDEX IF NOT EXISTS suggestions_visiteur ON suggestions (partage, visiteur, etat);
 """
 
 
@@ -128,3 +151,73 @@ def backup(connection, data_dir):
     with closing(sqlite3.connect(partial)) as copy:
         connection.backup(copy)
     os.replace(partial, target)
+
+
+# --- Suggestions des visiteurs ---
+
+SUGGESTION_FIELDS = ('id', 'cree', 'sorte', 'photo', 'visage', 'x', 'y', 'largeur', 'hauteur', 'nom', 'commentaire',
+                     'auteur', 'partage', 'visiteur', 'etat', 'traite', 'personne', 'personne_nom')
+PENDING = 'attente'
+
+
+def now():
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+
+
+def as_dict(row):
+    return dict(zip(SUGGESTION_FIELDS, row))
+
+
+def pending_count(data_dir):
+    with closing(connect(data_dir)) as connection:
+        return connection.execute('SELECT COUNT(*) FROM suggestions WHERE etat = ?', (PENDING,)).fetchone()[0]
+
+
+def add_suggestions(data_dir, items):
+    """Suggestions d'un envoi, toutes ou aucune : [{champs de SUGGESTION_FIELDS sans état, vignette}]"""
+    with closing(connect(data_dir)) as connection:
+        with connection:
+            connection.executemany(
+                f"INSERT INTO suggestions ({', '.join(SUGGESTION_FIELDS)}, vignette) "
+                f"VALUES ({', '.join('?' * (len(SUGGESTION_FIELDS) + 1))})",
+                [tuple(item.get(f) for f in SUGGESTION_FIELDS) + (item.get('vignette'),) for item in items])
+        backup(connection, data_dir)
+
+
+def suggestions(data_dir, where='1 = 1', params=()):
+    with closing(connect(data_dir)) as connection:
+        rows = connection.execute(
+            f"SELECT {', '.join(SUGGESTION_FIELDS)} FROM suggestions WHERE {where} ORDER BY cree, rowid", params).fetchall()
+    return [as_dict(row) for row in rows]
+
+
+def suggestion(data_dir, sid):
+    found = suggestions(data_dir, 'id = ?', (sid,))
+    return found[0] if found else None
+
+
+def update_suggestion(data_dir, sid, changes, where='1 = 1', params=()):
+    """Change une suggestion (si elle vérifie encore la condition) ; rend vrai si elle a été changée"""
+    columns = ', '.join(f'{k} = ?' for k in changes)
+    with closing(connect(data_dir)) as connection:
+        with connection:
+            done = connection.execute(f'UPDATE suggestions SET {columns} WHERE id = ? AND ({where})',
+                                      (*changes.values(), sid, *params)).rowcount
+        if done:
+            backup(connection, data_dir)
+    return bool(done)
+
+
+def delete_suggestion(data_dir, sid, where='1 = 1', params=()):
+    with closing(connect(data_dir)) as connection:
+        with connection:
+            done = connection.execute(f'DELETE FROM suggestions WHERE id = ? AND ({where})', (sid, *params)).rowcount
+        if done:
+            backup(connection, data_dir)
+    return bool(done)
+
+
+def thumbnail_of(data_dir, sid):
+    with closing(connect(data_dir)) as connection:
+        row = connection.execute('SELECT vignette FROM suggestions WHERE id = ?', (sid,)).fetchone()
+    return row[0] if row else None

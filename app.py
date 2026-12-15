@@ -23,6 +23,7 @@ from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 import consultation
 import detection
 import edition
+import suggestions  # noqa: F401 (adresses des suggestions, ajoutées aux blueprints de la consultation et de l'édition)
 
 MAX_UPLOAD_MB = 50
 MAX_PIXELS = 100_000_000

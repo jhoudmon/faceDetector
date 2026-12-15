@@ -8,7 +8,8 @@ dans la base de faceDetector (store.py), Immich n'ayant pas de rang. Le fichier 
 
 Le navigateur ne parle qu'à ces adresses ; elles seules joignent Immich, avec la clé d'API « édition »
 (IMMICH_EDIT_KEY, lue dans IMMICH_EDIT_KEY_FILE : lecture des photos, albums et visages, recherche et création de
-personnes, création de visages ; ni renommer, ni fusionner, ni réattribuer, ni supprimer). Les adresses des visiteurs
+personnes, création de visages, rattachement d'un visage isolé à une personne (face.update, suggestions.py : jamais un
+visage qui a déjà une personne) ; ni renommer, ni fusionner, ni supprimer). Les adresses des visiteurs
 (consultation.py) gardent la clé en lecture seule.
 
 Accès : oauth2-proxy exige la connexion sur /edition/ et transmet les groupes de l'utilisateur (X-Forwarded-Groups,
@@ -23,6 +24,7 @@ Adresses (toutes en POST, corps JSON) :
     /edition/vignette      vignette d'une photo (planche) ou d'une personne (recherche)
     /edition/personnes     recherche dans les personnes d'Immich (mots du nom, sans accents ni majuscules)
     /edition/enregistrer   visages à créer et rangs d'une photo → résultat de chaque visage
+    /edition/suggestions/… relecture des suggestions des visiteurs (suggestions.py)
 """
 
 import base64
