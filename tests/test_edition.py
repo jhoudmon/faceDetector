@@ -103,6 +103,8 @@ class FakeImmich(BaseHTTPRequestHandler):
                                     'exifInfo': {'description': 'Mariage  de Jeanne\net Louis https://exemple.test/x'}})
         if url.path == f'/api/assets/{PHOTO_ID}/original':
             return self.reply(200, jpeg(), 'image/jpeg')
+        if url.path == f'/api/assets/{PHOTO_ID}/thumbnail':
+            return self.reply(200, b'RIFF....WEBP', 'image/webp')
         if url.path == f'/api/people/{MARIE}/thumbnail':
             return self.reply(200, b'\xff\xd8\xff vignette', 'image/jpeg')
         if url.path == '/api/faces':
@@ -198,6 +200,7 @@ class EditionTest(unittest.TestCase):
         self.assertNotIn('edition', declaration({}))
         self.assertNotIn('consultation', declaration({}))
         self.assertEqual('/edition', declaration(MEMBER)['edition'])
+        self.assertEqual('https://photos.exemple.test', declaration(MEMBER)['immich'])
         self.assertEqual('/consultation', declaration(MEMBER)['consultation'])
         app.config['IMMICH_EDIT_KEY'] = ''
         self.assertNotIn('edition', declaration(MEMBER))
@@ -253,6 +256,7 @@ class EditionTest(unittest.TestCase):
         self.assertEqual('image/jpeg', response.mimetype)
         self.assertTrue(response.get_data().startswith(b'\xff\xd8'))
         self.assertEqual(200, self.post('vignette', {'personne': MARIE}).status_code)
+        self.assertEqual('image/webp', self.post('vignette', {'photo': PHOTO_ID}).mimetype)
         self.assertEqual(400, self.post('vignette', {'personne': '../admin'}).status_code)
 
     # --- Personnes ---

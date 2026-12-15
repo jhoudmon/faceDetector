@@ -20,7 +20,7 @@ Adresses (toutes en POST, corps JSON) :
     /edition/visages       photos (50 au plus) → blocs XMP, orientation, titre, visages d'Immich (personne, origine,
                            rang gardé)
     /edition/photo         original d'une photo
-    /edition/vignette      vignette d'une personne
+    /edition/vignette      vignette d'une photo (planche) ou d'une personne (recherche)
     /edition/personnes     recherche dans les personnes d'Immich (mots du nom, sans accents ni majuscules)
     /edition/enregistrer   visages à créer et rangs d'une photo → résultat de chaque visage
 """
@@ -221,17 +221,20 @@ def original():
 
 
 @blueprint.post('/vignette')
-def person_thumbnail():
-    person = body().get('personne')
-    if not isinstance(person, str) or not ID_PATTERN.fullmatch(person):
-        raise Refusal(400, 'demande', "Demande incomplète.")
-    return relayed(f'/people/{person}/thumbnail', consultation.IMAGE_TYPES)
+def thumbnail():
+    data = body()
+    photo, person = data.get('photo'), data.get('personne')
+    if isinstance(photo, str) and ID_PATTERN.fullmatch(photo):
+        return relayed(f'/assets/{photo}/thumbnail', consultation.IMAGE_TYPES, size='thumbnail')
+    if isinstance(person, str) and ID_PATTERN.fullmatch(person):
+        return relayed(f'/people/{person}/thumbnail', consultation.IMAGE_TYPES)
+    raise Refusal(400, 'demande', "Demande incomplète.")
 
 
-def relayed(path, types):
+def relayed(path, types, **params):
     """Fichier d'Immich renvoyé au fil de l'eau, sans être écrit ni gardé"""
     try:
-        upstream = consultation.with_key(path, key(), timeout=consultation.FILE_TIMEOUT)
+        upstream = consultation.with_key(path, key(), timeout=consultation.FILE_TIMEOUT, **params)
     except urllib.error.HTTPError as error:
         with error:
             raise refused(error)

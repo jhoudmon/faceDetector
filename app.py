@@ -86,7 +86,9 @@ def tool():
     if consultation.enabled() and edition.member():
         declaration['consultation'] = '/consultation'
         if edition.enabled():
+            # Adresse publique d'Immich : liens « Nommer ou corriger dans Immich » (nouvel onglet)
             declaration['edition'] = '/edition'
+            declaration['immich'] = app.config['IMMICH_PUBLIC_URL'].rstrip('/')
     return tool_page(declared(TOOL, ONLINE_TAG_ID, declaration))
 
 
