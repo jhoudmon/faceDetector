@@ -459,8 +459,9 @@ def classify():
         raise Refusal(400, 'demande', "Demande incomplète.")
     s = pending(folder, sid)
     changes = {'etat': state, 'traite': store.now()}
-    if state == 'traitee':
-        # La personne du visage dans Immich au moment du classement : l'historique dit ce qui a été retenu
+    # La personne du visage dans Immich au moment du classement : l'historique dit ce qui a été retenu (traitée), ou ce
+    # qu'Immich disait quand la proposition a été refusée
+    if s['sorte'] != 'signaler' or s['visage']:
         faces = photo_faces(s['photo'])
         face = located(s, faces) if faces else None
         if face and face['personne']:
