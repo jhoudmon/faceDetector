@@ -389,13 +389,18 @@ def chosen_person(body):
     raise Refusal(400, 'demande', "Demande incomplète.")
 
 
-def person_for(person, new):
+def person_for(person, new, folder, s):
+    """La personne à rattacher : existante, ou créée. Une personne créée est notée aussitôt sur la suggestion : si
+    l'écriture du visage échoue ensuite, le nouvel essai la reprend (même nom) au lieu d'en créer une seconde, vide"""
     if person:
         return person, person_name(person)
+    if s['personne_creee'] and (s['personne_creee_nom'] or '') == (new or ''):
+        return s['personne_creee'], new
     made = edition.api_json('/people', method='POST', data={'name': new} if new else {})
     made_id = (made or {}).get('id')
     if not isinstance(made_id, str) or not ID_PATTERN.fullmatch(made_id):
         raise consultation.unavailable()
+    store.update_suggestion(folder, s['id'], {'personne_creee': made_id, 'personne_creee_nom': new or ''})
     return made_id, new
 
 
@@ -424,7 +429,7 @@ def accept():
             raise consultation.unavailable()
         if person is None and not new:
             raise Refusal(422, 'personne-manquante', "Choisissez la personne de ce visage.")
-        person, name = person_for(person, new)
+        person, name = person_for(person, new, folder, s)
         edition.api_json('/faces', method='POST', data={
             'assetId': s['photo'], 'personId': person, 'imageWidth': width, 'imageHeight': height,
             'x': round(frame['x'] * width), 'y': round(frame['y'] * height),
@@ -441,7 +446,7 @@ def accept():
         if face['personne']:
             # Jamais un visage qui appartient déjà à une personne : ses groupes se traitent dans Immich
             raise Refusal(409, 'rattache', "Ce visage a été rattaché dans Immich entre-temps : vérifiez-le dans Immich.")
-        person, name = person_for(person, new)
+        person, name = person_for(person, new, folder, s)
         edition.api_json(f"/faces/{face['id']}", method='PUT', data={'id': person})
         changes = {'visage': face['id']}
     store.update_suggestion(folder, sid, changes | {'etat': 'acceptee', 'traite': store.now(), 'personne': person,

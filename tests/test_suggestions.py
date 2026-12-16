@@ -66,6 +66,7 @@ class FakeImmich(BaseHTTPRequestHandler):
                              face(ISOLATED, 500, 100, 550, 160)]}
         cls.people = {MARIE: 'Marie Joséphine Fourmond', GROUP: ''}
         cls.counter = 0
+        cls.failures = 0  # écritures de visage refusées (PUT ou POST /faces) avant de réussir
 
     def log_message(self, *args):
         pass
@@ -131,6 +132,9 @@ class FakeImmich(BaseHTTPRequestHandler):
         FakeImmich.requests.append((method, url.path, body))
         if self.headers.get('x-api-key') != EDIT_KEY:
             return self.reply(403, {'message': 'Missing required permission'})
+        if url.path.startswith('/api/faces') and FakeImmich.failures:
+            FakeImmich.failures -= 1
+            return self.reply(500, {'message': 'Internal server error'})
         if method == 'POST' and url.path == '/api/people':
             FakeImmich.counter += 1
             pid = f'9{FakeImmich.counter:07d}-1111-4222-8333-444444444444'
@@ -307,6 +311,26 @@ class SuggestionsTest(unittest.TestCase):
         accepted = self.review('accepter', {'id': sent['id'], 'nouvelle': 'Marie Bodin'}).get_json()['suggestion']
         self.assertEqual('Marie Bodin', FakeImmich.people[accepted['personne']])
         self.assertEqual('Marie Bodin', accepted['personneNom'])
+
+    def test_retry_reuses_the_person_created(self):
+        # Immich refuse le rattachement après la création de la personne : le nouvel essai la reprend, sans doublon
+        for item in ({'photo': PHOTO, 'visage': ISOLATED, 'nom': 'Marie Bodin'},
+                     {'photo': PHOTO, 'cadre': {'x': 0.8, 'y': 0.1, 'largeur': 0.05, 'hauteur': 0.08}}):
+            FakeImmich.reset()
+            sent = self.send(item).get_json()['suggestions'][0]
+            FakeImmich.failures = 1
+            self.assertNotEqual(200, self.review('accepter', {'id': sent['id'], 'nouvelle': 'Marie Bodin'}).status_code)
+            self.assertEqual(['Marie Bodin'], [n for n in FakeImmich.people.values() if n == 'Marie Bodin'])
+            accepted = self.review('accepter', {'id': sent['id'], 'nouvelle': 'Marie Bodin'}).get_json()['suggestion']
+            self.assertEqual(['Marie Bodin'], [n for n in FakeImmich.people.values() if n == 'Marie Bodin'])
+            self.assertEqual(('acceptee', 'Marie Bodin'), (accepted['etat'], FakeImmich.people[accepted['personne']]))
+        # Un autre nom au nouvel essai : une autre personne
+        FakeImmich.reset()
+        sent = self.send({'photo': PHOTO, 'visage': ISOLATED, 'nom': 'Marie Bodin'}).get_json()['suggestions'][0]
+        FakeImmich.failures = 1
+        self.review('accepter', {'id': sent['id'], 'nouvelle': 'Marie Bodin'})
+        accepted = self.review('accepter', {'id': sent['id'], 'nouvelle': 'Marie Fourmond'}).get_json()['suggestion']
+        self.assertEqual('Marie Fourmond', FakeImmich.people[accepted['personne']])
 
     def test_never_moves_a_face_that_has_a_person(self):
         for target in (NAMED, IN_GROUP):

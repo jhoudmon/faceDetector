@@ -48,6 +48,8 @@ CREATE TABLE IF NOT EXISTS suggestions (
     traite TEXT,
     personne TEXT,                -- personne d'Immich retenue
     personne_nom TEXT,            -- son nom au moment du traitement (l'historique reste lisible)
+    personne_creee TEXT,          -- personne créée dans Immich par un « Accepter » qui a échoué ensuite : reprise au nouvel essai
+    personne_creee_nom TEXT,      -- son nom (reprise seulement pour le même nom)
     vignette BLOB                 -- vignette du visage (JPEG), au cas où la photo disparaîtrait d'Immich
 );
 CREATE INDEX IF NOT EXISTS suggestions_etat ON suggestions (etat, photo);
@@ -156,7 +158,8 @@ def backup(connection, data_dir):
 # --- Suggestions des visiteurs ---
 
 SUGGESTION_FIELDS = ('id', 'cree', 'sorte', 'photo', 'visage', 'x', 'y', 'largeur', 'hauteur', 'nom', 'commentaire',
-                     'auteur', 'partage', 'visiteur', 'etat', 'traite', 'personne', 'personne_nom')
+                     'auteur', 'partage', 'visiteur', 'etat', 'traite', 'personne', 'personne_nom', 'personne_creee',
+                     'personne_creee_nom')
 PENDING = 'attente'
 
 
