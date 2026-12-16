@@ -14,8 +14,8 @@ RUN chmod 755 /app/models
 
 # L'outil « Photos de groupe » (dépôt group-photo-labeler, fichier unique de dist/), à un commit précis, vérifié par son
 # empreinte : pour une nouvelle version, changer les deux et reconstruire (ninapsy-app, deploy/README.md)
-ADD --chmod=644 --checksum=sha256:1d9f93e19619871f0e05961622d61db368acf15c03b13c5ad6d518227b269aae \
-    https://raw.githubusercontent.com/jhoudmon/group-photo-labeler/153bf2700da23a8d5628570ea7718dd07123c7e0/dist/photos-de-groupe.html \
+ADD --chmod=644 --checksum=sha256:6c0853d638dfc9a566102208c67b6835b9665ceed6dce77408b2e6a11fb0122c \
+    https://raw.githubusercontent.com/jhoudmon/group-photo-labeler/4076c61114464f2547ba56446292a854894d0dde/dist/photos-de-groupe.html \
     /app/outil/photos-de-groupe.html
 RUN chmod 755 /app/outil
 
