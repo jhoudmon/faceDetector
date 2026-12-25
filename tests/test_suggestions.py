@@ -203,7 +203,7 @@ class SuggestionsTest(unittest.TestCase):
 
     # --- Le visiteur ---
 
-    def test_send_a_draft(self):
+    def test_send(self):
         response = self.send({'photo': PHOTO, 'visage': ISOLATED, 'nom': ' Marie  Bodin ', 'commentaire': 'née Fourmond'},
                              {'photo': PHOTO, 'visage': NAMED, 'nom': 'Odette Fourmond'},
                              {'photo': PHOTO, 'cadre': {'x': 0.7, 'y': 0.1, 'largeur': 0.05, 'hauteur': 0.07}})
@@ -270,6 +270,14 @@ class SuggestionsTest(unittest.TestCase):
         self.assertEqual(200, self.visit('retirer', {'id': first['id']}).status_code)
         self.assertEqual([], self.visit('miennes', {}).get_json()['suggestions'])
         self.assertEqual(1, len(self.stored()))
+
+    def test_frame_of_a_signalled_face_is_corrected(self):
+        frame = {'x': 0.7, 'y': 0.1, 'largeur': 0.05, 'hauteur': 0.07}
+        sent = self.send({'photo': PHOTO, 'cadre': frame, 'nom': 'Marie'}).get_json()['suggestions'][0]
+        moved = frame | {'x': 0.6, 'largeur': 0.08}
+        changed = self.visit('modifier', {'id': sent['id'], 'nom': 'Marie', 'cadre': moved}).get_json()['suggestion']
+        self.assertEqual(moved, changed['cadre'])
+        self.assertEqual(moved, self.visit('miennes', {}).get_json()['suggestions'][0]['cadre'])
 
     def test_reviewed_suggestion_is_frozen_for_the_visitor(self):
         sent = self.send({'photo': PHOTO, 'visage': ISOLATED, 'nom': 'Marie'}).get_json()['suggestions'][0]

@@ -160,9 +160,10 @@ def send():
     faces_of = {}
     wanted = []
     for index, item in enumerate(proposals):
+        which = 'Cette proposition' if len(proposals) == 1 else f'La proposition {index + 1}'
         photo = item.get('photo')
         if not isinstance(photo, str) or photo not in in_share:
-            raise Refusal(422, 'photo-absente', f"La proposition {index + 1} vise une photo qui n'est plus dans ce partage.")
+            raise Refusal(422, 'photo-absente', f"{which} vise une photo qui n'est plus dans ce partage.")
         if photo not in faces_of:
             faces_of[photo] = {f['id']: f for f in consultation.immich_faces(photo)}
         comment = text(item.get('commentaire'), MAX_COMMENT, field='Le commentaire')
@@ -170,7 +171,7 @@ def send():
         if face_id is not None:
             face = faces_of[photo].get(face_id) if isinstance(face_id, str) else None
             if face is None:
-                raise Refusal(422, 'visage-absent', f"La proposition {index + 1} vise un visage qui n'est plus sur la photo.")
+                raise Refusal(422, 'visage-absent', f"{which} vise un visage qui n'est plus sur la photo.")
             name = text(item.get('nom'), MAX_NAME, required=True, field='Le nom proposé')
             frame = {k: face[k] for k in ('x', 'y', 'largeur', 'hauteur')}
             kind = 'autre-nom' if face['nom'] else 'nommer'
