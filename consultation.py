@@ -454,11 +454,14 @@ def xmp_blocks():
 
 
 def visitor_faces(photo_id):
-    """Visages d'Immich montrés au visiteur : cadre, nom, rang corrigé dans l'outil s'il y en a un (personne et origine
+    """Visages d'Immich montrés au visiteur : cadre, nom, rang corrigé dans l'outil et note « à éclaircir » s'il y en a (personne et origine
     ne regardent que l'outil d'édition)"""
     faces = immich_faces(photo_id)
-    rows = store.rows_of(current_app.config.get('DATA_DIR', ''), photo_id, faces) if faces else {}
+    folder = current_app.config.get('DATA_DIR', '')
+    rows = store.rows_of(folder, photo_id, faces) if faces else {}
+    noted = store.visible_notes(folder, photo_id, faces)
     return [{k: face[k] for k in ('id', 'x', 'y', 'largeur', 'hauteur', 'nom')} | {'rang': rows.get(face['id'])}
+            | ({'note': noted[face['id']]} if face['id'] in noted else {})
             for face in faces]
 
 

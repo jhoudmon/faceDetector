@@ -14,12 +14,12 @@ RUN chmod 755 /app/models
 
 # L'outil « Photos de groupe » (dépôt group-photo-labeler, fichier unique de dist/), à un commit précis, vérifié par son
 # empreinte : pour une nouvelle version, changer les deux et reconstruire (ninapsy-app, deploy/README.md)
-ADD --chmod=644 --checksum=sha256:20b90d6c9c6e2db06a1c4d355466cd9110445bc0ce992170664db93b05f65795 \
-    https://raw.githubusercontent.com/jhoudmon/group-photo-labeler/180a14f054dcbeed3500a2f4ab961130add7b00d/dist/photos-de-groupe.html \
+ADD --chmod=644 --checksum=sha256:1bc5f7002accbc29384f47827a26cc593df49256f8843b7e0e53694c933bce57 \
+    https://raw.githubusercontent.com/jhoudmon/group-photo-labeler/79d2f46526ffc28d51394b51991ab4c716767964/dist/photos-de-groupe.html \
     /app/outil/photos-de-groupe.html
 RUN chmod 755 /app/outil
 
-COPY app.py consultation.py detection.py edition.py store.py suggestions.py gunicorn.conf.py ./
+COPY app.py consultation.py detection.py edition.py faces.py notes.py store.py suggestions.py gunicorn.conf.py ./
 
 RUN useradd -u 1001 -M -s /usr/sbin/nologin facedetector
 USER facedetector

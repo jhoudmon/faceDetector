@@ -4,7 +4,7 @@ et écrit dans Immich ce qu'elle accepte. Immich fait foi : le nom proposé ne r
 d'Immich, il sert à chercher ou à créer une personne, sur choix explicite.
 
 Adresses du visiteur (consultation.py, sans connexion, partage revérifié à chaque demande) :
-    /consultation/suggestions/envoyer    le brouillon d'un coup (tout ou rien) : photos du partage, visages de ces photos,
+    /consultation/suggestions/envoyer    une ou plusieurs propositions (tout ou rien) : photos du partage, visages de ces photos,
                                          longueurs ; vignette de chaque visage découpée dans l'aperçu d'Immich
     /consultation/suggestions/miennes    ses suggestions encore en attente, sur ce partage
     /consultation/suggestions/modifier   une des siennes, en attente
@@ -12,11 +12,16 @@ Adresses du visiteur (consultation.py, sans connexion, partage revérifié à ch
 
 Adresses de la relecture (edition.py, groupe maphoto-partage, clé « édition ») :
     /edition/suggestions/compte      nombre en attente (compteur du menu)
-    /edition/suggestions/liste       « à relire » (état de chaque visage relu dans Immich) ou historique (recherche)
+    /edition/suggestions/liste       « à relire » (état de chaque visage relu dans Immich), « à éclaircir » (notes) ou
+                                     historique (recherche)
     /edition/suggestions/accepter    visage isolé rattaché à une personne (face.update), ou visage signalé créé
                                      (face.create) ; jamais un visage qui appartient déjà à une personne
     /edition/suggestions/classer     traitée dans Immich ou refusée
     /edition/suggestions/effacer     une suggestion de l'historique
+    /edition/suggestions/noter          « À éclaircir » : publie une note sur des visages sans nom, ou complète celle du
+                                        visage de la suggestion (notes.py)
+    /edition/suggestions/note-modifier  texte et visages d'une note ouverte
+    /edition/suggestions/note-retirer   note effacée, ses suggestions de nouveau à relire
     /edition/suggestions/vignette    la vignette gardée d'une suggestion
 
 Le visiteur est reconnu par un identifiant tiré au hasard par son navigateur ; la base n'en garde que l'empreinte, comme
@@ -24,19 +29,19 @@ du partage (jamais sa clé), et jamais l'adresse IP. Textes gardés tels quels, 
 """
 
 import hashlib
-import io
 import re
 import secrets
 import unicodedata
 import urllib.error
 
 from flask import Response, current_app, jsonify
-from PIL import Image, UnidentifiedImageError
 
 import consultation
 import edition
+import notes
 import store
 from consultation import ID_PATTERN, Refusal, no_store
+from faces import crop, located, opened, photo_faces
 
 MAX_PROPOSALS = 200
 MAX_PENDING = 1000
@@ -44,8 +49,6 @@ MAX_COMMENT = 2000
 MAX_NAME = consultation.MAX_NAME_LENGTH
 VISITOR_PATTERN = re.compile(r'[A-Za-z0-9_-]{32}')
 SUGGESTION_ID = re.compile(r'[A-Za-z0-9_-]{22}')
-THUMBNAIL_SIZE = 160
-THUMBNAIL_MARGIN = 0.35
 STATES = {'traitee', 'refusee'}
 
 
@@ -89,39 +92,6 @@ def suggestion_id(body):
     if not isinstance(value, str) or not SUGGESTION_ID.fullmatch(value):
         raise Refusal(400, 'demande', "Demande incomplète.")
     return value
-
-
-def crop(image, frame):
-    """Vignette d'un visage (JPEG), un peu plus large que son cadre ; None si l'aperçu est illisible"""
-    if image is None:
-        return None
-    width, height = image.size
-    margin_x, margin_y = frame['largeur'] * THUMBNAIL_MARGIN, frame['hauteur'] * THUMBNAIL_MARGIN
-    left = max(0, (frame['x'] - margin_x) * width)
-    top = max(0, (frame['y'] - margin_y) * height)
-    right = min(width, (frame['x'] + frame['largeur'] + margin_x) * width)
-    bottom = min(height, (frame['y'] + frame['hauteur'] + margin_y) * height)
-    if right - left < 2 or bottom - top < 2:
-        return None
-    part = image.crop((round(left), round(top), round(right), round(bottom))).convert('RGB')
-    part.thumbnail((THUMBNAIL_SIZE, THUMBNAIL_SIZE))
-    out = io.BytesIO()
-    part.save(out, format='JPEG', quality=80)
-    return out.getvalue()
-
-
-def opened(response):
-    """Aperçu d'Immich décodé (image redressée, comme les cadres) ; None s'il ne se lit pas"""
-    try:
-        with response:
-            data = response.read(consultation.MAX_ORIGINAL_BYTES + 1)
-        if len(data) > consultation.MAX_ORIGINAL_BYTES:
-            return None
-        image = Image.open(io.BytesIO(data))
-        image.load()
-        return image
-    except (OSError, UnidentifiedImageError, Image.DecompressionBombError):
-        return None
 
 
 def visitor_preview(share, photo):
@@ -259,28 +229,6 @@ def person_name(person):
     return name.strip() if isinstance(name, str) else ''
 
 
-def located(suggestion, faces):
-    """Visage d'Immich d'une suggestion : par son identifiant, sinon par sa place (Immich a pu le recréer)"""
-    by_id = {f['id']: f for f in faces}
-    if suggestion['visage'] in by_id:
-        return by_id[suggestion['visage']]
-    for face in faces:
-        if store.same_face(suggestion, face):
-            return face
-    return None
-
-
-def photo_faces(photo):
-    """Visages d'une photo selon Immich (clé « édition ») ; None si la photo n'y est plus"""
-    try:
-        listed = edition.api_json('/faces', id=photo)
-    except Refusal as error:
-        if error.code == 'introuvable':
-            return None
-        raise
-    return [f for f in map(consultation.face_view, listed if isinstance(listed, list) else []) if f is not None]
-
-
 def immich_state(suggestion, faces):
     """Où en est dans Immich le visage d'une suggestion en attente"""
     if faces is None:
@@ -319,23 +267,43 @@ def words(value):
 def listing():
     body = edition.body()
     folder = data_dir()
+    notes.settle(folder)
+    if body.get('vue') == 'a-eclaircir':
+        return listed(folder, noted(folder))
     if body.get('vue') == 'historique':
         query = words(text(body.get('recherche'), MAX_NAME, field='La recherche'))
-        found = store.suggestions(folder, 'etat != ?', (store.PENDING,))
+        found = store.suggestions(folder, 'etat NOT IN (?, ?)', (store.PENDING, store.NOTED))
         if query:
             found = [s for s in found
                      if all(any(w.startswith(q) for w in words(' '.join((s['nom'], s['auteur'], s['commentaire'],
                                                                           s['personne_nom'] or ''))))
                             for q in query)]
         found.sort(key=lambda s: s['traite'] or '', reverse=True)
-        return no_store(jsonify(photos=grouped(found, None)))
+        return listed(folder, grouped(found, None, store.notes(folder)))
     found = store.suggestions(folder, 'etat = ?', (store.PENDING,))
-    return no_store(jsonify(photos=grouped(found, folder)))
+    return listed(folder, grouped(found, folder, store.notes(folder, 'close IS NULL')))
 
 
-def grouped(found, folder):
+def listed(folder, photos):
+    """Photos d'une vue, et le nombre de notes ouvertes (compteur de l'onglet)"""
+    return no_store(jsonify(photos=photos, aEclaircir=len(store.notes(folder, 'close IS NULL'))))
+
+
+def noted(folder):
+    """Notes ouvertes par photo, avec leurs visages (vignette) et les suggestions dont elles viennent"""
+    photos = {}
+    for note in store.notes(folder, 'close IS NULL'):
+        photos.setdefault(note['photo'], []).append(notes.view(note) | {
+            'suggestions': [review_view(s) for s in store.suggestions(folder, 'note = ?', (note['id'],))]})
+    return [{'id': photo, 'titre': describe(photo), 'suggestions': [], 'notes': items} for photo, items in photos.items()]
+
+
+def grouped(found, folder, known_notes):
     """Suggestions regroupées par photo, dans l'ordre où elles arrivent ; pour celles à relire (folder), l'état de chaque
-    visage relu dans Immich, et l'identifiant d'un visage recréé par Immich mis à jour"""
+    visage relu dans Immich, l'identifiant d'un visage recréé par Immich mis à jour, et la note ouverte de ce visage ;
+    pour l'historique, le texte de la note d'une suggestion éclaircie"""
+    texts = {n['id']: n['texte'] for n in known_notes}
+    noted_faces = {f['visage']: n for n in known_notes for f in n['visages'] if not f['eclairci']}
     photos = {}
     for s in found:
         photos.setdefault(s['photo'], []).append(s)
@@ -352,9 +320,12 @@ def grouped(found, folder):
                 if state.get('visage') and state['visage'] != s['visage'] and s['sorte'] != 'signaler':
                     store.update_suggestion(folder, s['id'], {'visage': state['visage']})
                     s['visage'] = state['visage']
+                note = noted_faces.get(state.get('visage'))
+                if note and not state.get('personneNom'):
+                    state['note'] = notes.view(note, thumbnails=False)
                 entry['suggestions'].append(review_view(s, state))
         else:
-            entry['suggestions'] = [review_view(s) for s in items]
+            entry['suggestions'] = [review_view(s) | {'note': texts.get(s['note'])} for s in items]
         result.append(entry)
     return result
 
@@ -481,9 +452,56 @@ def classify():
 def erase():
     body = edition.body()
     folder = data_dir()
-    if not store.delete_suggestion(folder, suggestion_id(body), 'etat != ?', (store.PENDING,)):
+    sid = suggestion_id(body)
+    found = store.suggestion(folder, sid)
+    if not store.delete_suggestion(folder, sid, 'etat NOT IN (?, ?)', (store.PENDING, store.NOTED)):
         raise Refusal(404, 'suggestion-inconnue', "Cette suggestion n'est pas dans l'historique.")
+    if found['note'] and not store.suggestions(folder, 'note = ?', (found['note'],)):
+        store.delete_note(folder, found['note'])
     return no_store(jsonify(effacee=True))
+
+
+# --- « À éclaircir » (règles : notes.py) ---
+
+def note_fields(body):
+    ids = body.get('visages')
+    if not isinstance(ids, list) or len(ids) > edition.MAX_FACES \
+            or not all(isinstance(i, str) and ID_PATTERN.fullmatch(i) for i in ids):
+        raise Refusal(400, 'demande', "Demande incomplète.")
+    return text(body.get('texte'), MAX_COMMENT, required=True, field='La note'), list(dict.fromkeys(ids))
+
+
+def note_id(body):
+    value = body.get('note')
+    if not isinstance(value, str) or not SUGGESTION_ID.fullmatch(value):
+        raise Refusal(400, 'demande', "Demande incomplète.")
+    return value
+
+
+@edition.blueprint.post('/suggestions/noter')
+def note():
+    body = edition.body()
+    folder = data_dir()
+    content, ids = note_fields(body)
+    s = pending(folder, suggestion_id(body))
+    return no_store(jsonify(note=notes.publish(folder, s, content, ids)))
+
+
+@edition.blueprint.post('/suggestions/note-modifier')
+def change_note():
+    body = edition.body()
+    folder = data_dir()
+    content, ids = note_fields(body)
+    return no_store(jsonify(note=notes.change(folder, note_id(body), content, ids)))
+
+
+@edition.blueprint.post('/suggestions/note-retirer')
+def remove_note():
+    body = edition.body()
+    folder = data_dir()
+    if not store.withdraw_note(folder, note_id(body)):
+        raise notes.unknown()
+    return no_store(jsonify(retiree=True))
 
 
 @edition.blueprint.post('/suggestions/vignette')

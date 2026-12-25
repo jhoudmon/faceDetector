@@ -19,6 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from PIL import Image
 
+import consultation
 import store
 from app import app
 
@@ -98,6 +99,8 @@ class FakeImmich(BaseHTTPRequestHandler):
                 return self.reply(200, self.listed_faces(photo))
             if key != EDIT_KEY:
                 return self.reply(403, {'message': 'Missing required permission'})
+            if url.path == f'/api/assets/{PHOTO}/thumbnail':
+                return self.reply(200, PREVIEW, 'image/jpeg')
             if url.path == f'/api/assets/{PHOTO}':
                 return self.reply(200, {'id': PHOTO, 'width': 1000, 'height': 800, 'exifInfo': {'description': 'Noces'}})
             if url.path.startswith('/api/people/'):
@@ -410,6 +413,109 @@ class SuggestionsTest(unittest.TestCase):
         self.assertEqual(404, self.review('effacer', {'id': c['id']}).status_code)
         self.assertEqual(200, self.review('effacer', {'id': b['id']}).status_code)
         self.assertEqual(2, len(self.stored()))
+
+    # --- « À éclaircir » ---
+
+    def note(self, sid, faces=(ISOLATED, IN_GROUP), content='Paul ou Pierre, jumeaux', **more):
+        return self.review('noter', {'id': sid, 'texte': content, 'visages': list(faces)} | more)
+
+    def shown(self):
+        """Notes vues par les visiteurs"""
+        with app.app_context():
+            return {f['id']: f['note'] for f in consultation.visitor_faces(PHOTO) if 'note' in f}
+
+    def notes(self):
+        body = self.review('liste', {'vue': 'a-eclaircir'}).get_json()
+        found = [n for p in body['photos'] for n in p['notes']]
+        self.assertEqual(len(found), body['aEclaircir'])
+        return found
+
+    def name(self, index, person, name):
+        FakeImmich.people[person] = name
+        FakeImmich.faces[PHOTO][index]['person'] = {'id': person}
+
+    def test_note_is_published_then_clarified(self):
+        writes = len(FakeImmich.requests)
+        a, b = self.send({'photo': PHOTO, 'visage': ISOLATED, 'nom': 'Paul et Pierre', 'commentaire': 'jumeaux'},
+                         {'photo': PHOTO, 'visage': IN_GROUP, 'nom': 'Pierre ou Paul'}).get_json()['suggestions']
+        self.assertEqual(200, self.note(a['id']).status_code)
+        self.assertEqual({ISOLATED: 'Paul ou Pierre, jumeaux', IN_GROUP: 'Paul ou Pierre, jumeaux'}, self.shown())
+        self.assertFalse(any(r[0] != 'GET' for r in FakeImmich.requests[writes:]))
+        self.assertEqual({'attente': 1}, self.review('compte').get_json())
+        # Le visiteur ne peut plus la changer, et l'historique ne l'a pas encore
+        self.assertEqual(404, self.visit('retirer', {'id': a['id']}).status_code)
+        self.assertEqual([], self.review('liste', {'vue': 'historique'}).get_json()['photos'])
+        self.assertEqual(404, self.review('effacer', {'id': a['id']}).status_code)
+        # Une autre suggestion sur l'un des visages : la même note, complétée
+        self.assertEqual('Paul ou Pierre, jumeaux', self.pending()[0]['immich']['note']['texte'])
+        self.note(b['id'], content='Paul ou Pierre, nés en 1931')
+        note, = self.notes()
+        self.assertEqual('Paul ou Pierre, nés en 1931', note['texte'])
+        self.assertEqual({a['id'], b['id']}, {s['id'] for s in note['suggestions']})
+        self.assertTrue(all(f['vignette'] for f in note['visages']))
+        # Un des deux nommé dans Immich : la note ne se montre plus sur lui, aussitôt ; elle reste sur l'autre
+        twin = '7d7d7d7d-1111-4222-8333-444444444444'
+        self.name(2, twin, 'Paul Martin')
+        self.assertEqual([IN_GROUP], list(self.shown()))
+        self.assertEqual({'Paul Martin', None}, {f['nom'] for f in self.notes()[0]['visages']})
+        # Les deux : note close, suggestions dans l'historique avec le nom de leur visage et la note
+        FakeImmich.people[GROUP] = 'Pierre Martin'
+        self.assertEqual({}, self.shown())
+        self.assertEqual([], self.notes())
+        history = self.review('liste', {'vue': 'historique'}).get_json()['photos'][0]['suggestions']
+        self.assertEqual({(a['id'], 'eclaircie', 'Paul Martin'), (b['id'], 'eclaircie', 'Pierre Martin')},
+                         {(s['id'], s['etat'], s['personneNom']) for s in history})
+        self.assertEqual('Paul ou Pierre, nés en 1931', history[0]['note'])
+        # Effacée avec sa dernière suggestion
+        self.review('effacer', {'id': a['id']})
+        self.assertEqual(1, len(store.notes(self.data.name)))
+        self.review('effacer', {'id': b['id']})
+        self.assertEqual([], store.notes(self.data.name))
+
+    def test_note_is_changed_and_withdrawn(self):
+        sent = self.send({'photo': PHOTO, 'visage': ISOLATED, 'nom': 'Paul'}).get_json()['suggestions'][0]
+        nid = self.note(sent['id']).get_json()['note']['id']
+        change = {'note': nid, 'texte': 'Paul, sans doute', 'visages': [ISOLATED]}
+        self.assertEqual(403, self.review('note-modifier', change, headers={}).status_code)
+        self.assertEqual(200, self.review('note-modifier', change).status_code)
+        self.assertEqual({ISOLATED: 'Paul, sans doute'}, self.shown())
+        self.assertEqual('visages-manquants', self.review('note-modifier', change | {'visages': []}).get_json()['code'])
+        self.assertEqual(200, self.review('note-retirer', {'note': nid}).status_code)
+        self.assertEqual({}, self.shown())
+        self.assertEqual([sent['id']], [s['id'] for s in self.pending()])
+        self.assertEqual(404, self.review('note-retirer', {'note': nid}).status_code)
+        self.assertEqual(200, self.review('accepter', {'id': sent['id'], 'personne': MARIE}).status_code)
+
+    def test_note_refusals(self):
+        a, b, named = self.send({'photo': PHOTO, 'visage': ISOLATED, 'nom': 'A'}, {'photo': PHOTO, 'visage': IN_GROUP, 'nom': 'B'},
+                                {'photo': PHOTO, 'visage': NAMED, 'nom': 'C'}).get_json()['suggestions']
+        for sid, faces, content, code in ((a['id'], [ISOLATED, NAMED], 'x', 'visage-nomme'), (named['id'], [NAMED], 'x', 'visage-nomme'),
+                                          (a['id'], [IN_GROUP], 'x', 'visages-manquants'), (a['id'], [ISOLATED], ' ', 'nom-manquant'),
+                                          (a['id'], [ISOLATED], 'x' * 2001, 'trop-long'),
+                                          (a['id'], [ISOLATED, '1d1d1d1d-1111-4222-8333-444444444444'], 'x', 'visage-absent')):
+            self.assertEqual(code, self.note(sid, faces, content).get_json().get('code'), code)
+        self.assertEqual([], self.notes())
+        self.note(a['id'], [ISOLATED])
+        self.assertEqual('note-existante', self.note(b['id'], [IN_GROUP, ISOLATED]).get_json()['code'])
+        self.assertEqual('deja-relue', self.note(a['id'], [ISOLATED]).get_json()['code'])
+
+    def test_noted_face_recreated_by_immich(self):
+        sent = self.send({'photo': PHOTO, 'visage': ISOLATED, 'nom': 'Paul'}).get_json()['suggestions'][0]
+        self.note(sent['id'], [ISOLATED])
+        new = '1e1e1e1e-1111-4222-8333-444444444444'
+        FakeImmich.faces[PHOTO][2]['id'] = new
+        self.assertEqual([new], list(self.shown()))
+        self.assertEqual([new], [f['visage'] for f in self.notes()[0]['visages']])
+        # Photo retirée d'Immich : la note attend
+        del FakeImmich.faces[PHOTO]
+        self.assertEqual(1, len(self.notes()))
+
+    def test_database_of_the_previous_version(self):
+        sent = self.send({'photo': PHOTO, 'visage': ISOLATED, 'nom': 'Paul'}).get_json()['suggestions'][0]
+        with closing(store.connect(self.data.name)) as connection:
+            connection.executescript('ALTER TABLE suggestions DROP COLUMN note; DROP TABLE notes; DROP TABLE notes_visages;')
+        self.assertEqual([sent['id']], [s['id'] for s in self.pending()])
+        self.assertEqual(200, self.note(sent['id'], [ISOLATED]).status_code)
 
     def test_off_without_data_dir(self):
         app.config['DATA_DIR'] = ''

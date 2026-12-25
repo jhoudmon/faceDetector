@@ -1,4 +1,5 @@
-"""Base de faceDetector (SQLite, un seul fichier) : rangs corrigés des visages d'Immich, suggestions des visiteurs.
+"""Base de faceDetector (SQLite, un seul fichier) : rangs corrigés des visages d'Immich, suggestions des visiteurs, notes
+« à éclaircir ».
 
 Immich n'a pas de rang : ceux que l'on corrige dans l'outil, sur une photo d'Immich, sont gardés ici, par identifiant de
 visage d'Immich, avec la position du cadre (0 à 1, coin haut gauche, image redressée) pour retrouver le visage si Immich
@@ -44,7 +45,7 @@ CREATE TABLE IF NOT EXISTS suggestions (
     auteur TEXT NOT NULL,         -- nom déclaré par le visiteur, non vérifié
     partage TEXT NOT NULL,        -- empreinte du partage (jamais sa clé)
     visiteur TEXT NOT NULL,       -- empreinte de l'identifiant du visiteur (jamais l'identifiant)
-    etat TEXT NOT NULL,           -- attente, acceptee, traitee, refusee
+    etat TEXT NOT NULL,           -- attente, acceptee, traitee, refusee, a-eclaircir, eclaircie
     traite TEXT,
     personne TEXT,                -- personne d'Immich retenue
     personne_nom TEXT,            -- son nom au moment du traitement (l'historique reste lisible)
@@ -52,6 +53,27 @@ CREATE TABLE IF NOT EXISTS suggestions (
     personne_creee_nom TEXT,      -- son nom (reprise seulement pour le même nom)
     vignette BLOB                 -- vignette du visage (JPEG), au cas où la photo disparaîtrait d'Immich
 );
+CREATE TABLE IF NOT EXISTS notes (
+    id TEXT PRIMARY KEY,
+    photo TEXT NOT NULL,
+    texte TEXT NOT NULL,          -- publié tel quel aux visiteurs
+    cree TEXT NOT NULL,
+    modifie TEXT NOT NULL,
+    close TEXT                    -- vide tant qu'un de ses visages n'a pas de nom
+);
+CREATE TABLE IF NOT EXISTS notes_visages (
+    note TEXT NOT NULL,
+    visage TEXT NOT NULL,         -- visage d'Immich
+    x REAL NOT NULL,
+    y REAL NOT NULL,
+    largeur REAL NOT NULL,
+    hauteur REAL NOT NULL,
+    vignette BLOB,
+    eclairci TEXT,                -- date à laquelle son nom a été vu dans Immich
+    nom TEXT,                     -- ce nom
+    PRIMARY KEY (note, visage)
+);
+CREATE INDEX IF NOT EXISTS notes_photo ON notes (photo, close);
 CREATE INDEX IF NOT EXISTS suggestions_etat ON suggestions (etat, photo);
 CREATE INDEX IF NOT EXISTS suggestions_visiteur ON suggestions (partage, visiteur, etat);
 """
@@ -65,6 +87,14 @@ def connect(data_dir):
     connection = sqlite3.connect(path(data_dir), timeout=10)
     connection.execute('PRAGMA busy_timeout = 10000')
     connection.executescript(SCHEMA)
+    # Colonne ajoutée après la mise en service des suggestions
+    if 'note' not in {row[1] for row in connection.execute('PRAGMA table_info(suggestions)')}:
+        try:
+            connection.execute('ALTER TABLE suggestions ADD COLUMN note TEXT')
+        except sqlite3.OperationalError as error:
+            # ajoutée au même instant par un autre processus
+            if 'duplicate column' not in str(error):
+                raise
     return connection
 
 
@@ -159,8 +189,10 @@ def backup(connection, data_dir):
 
 SUGGESTION_FIELDS = ('id', 'cree', 'sorte', 'photo', 'visage', 'x', 'y', 'largeur', 'hauteur', 'nom', 'commentaire',
                      'auteur', 'partage', 'visiteur', 'etat', 'traite', 'personne', 'personne_nom', 'personne_creee',
-                     'personne_creee_nom')
+                     'personne_creee_nom', 'note')
 PENDING = 'attente'
+NOTED = 'a-eclaircir'
+CLARIFIED = 'eclaircie'
 
 
 def now():
@@ -224,3 +256,103 @@ def thumbnail_of(data_dir, sid):
     with closing(connect(data_dir)) as connection:
         row = connection.execute('SELECT vignette FROM suggestions WHERE id = ?', (sid,)).fetchone()
     return row[0] if row else None
+
+
+# --- Notes « à éclaircir » (règles : notes.py) ---
+
+NOTE_FIELDS = ('id', 'photo', 'texte', 'cree', 'modifie', 'close')
+NOTE_FACE_FIELDS = ('visage', 'x', 'y', 'largeur', 'hauteur', 'vignette', 'eclairci', 'nom')
+
+
+def notes(data_dir, where='1 = 1', params=()):
+    """Notes, chacune avec ses visages"""
+    with closing(connect(data_dir)) as connection:
+        found = [dict(zip(NOTE_FIELDS, row)) for row in connection.execute(
+            f"SELECT {', '.join(NOTE_FIELDS)} FROM notes WHERE {where} ORDER BY cree, rowid", params)]
+        for note in found:
+            note['visages'] = [dict(zip(NOTE_FACE_FIELDS, row)) for row in connection.execute(
+                f"SELECT {', '.join(NOTE_FACE_FIELDS)} FROM notes_visages WHERE note = ? ORDER BY y, x", (note['id'],))]
+    return found
+
+
+def visible_notes(data_dir, photo, faces):
+    """{visage: texte} pour les visiteurs : visages d'une photo sans nom dans Immich, qui ont une note ouverte"""
+    if not data_dir or not faces:
+        return {}
+    result = {}
+    for note in notes(data_dir, 'photo = ? AND close IS NULL', (photo,)):
+        for noted in note['visages']:
+            face = next((f for f in faces if f['id'] == noted['visage']), None) \
+                or next((f for f in faces if same_face(noted, f)), None)
+            if face and not face['nom'] and not noted['eclairci']:
+                result.setdefault(face['id'], note['texte'])
+    return result
+
+
+def save_note(data_dir, note_id, photo, content, faces, suggestion=None):
+    """Note créée ou changée : son texte, ses visages encore sans nom (ceux déjà éclaircis restent) ; la suggestion dont
+    elle vient lui est rattachée, si elle est encore à relire (sinon rien n'est écrit, et faux est rendu)"""
+    at = now()
+    with closing(connect(data_dir)) as connection:
+        with connection:
+            if suggestion and not connection.execute('UPDATE suggestions SET etat = ?, note = ? WHERE id = ? AND etat = ?',
+                                                     (NOTED, note_id, suggestion, PENDING)).rowcount:
+                return False
+            connection.execute('INSERT INTO notes (id, photo, texte, cree, modifie) VALUES (?, ?, ?, ?, ?) '
+                               'ON CONFLICT (id) DO UPDATE SET texte = excluded.texte, modifie = excluded.modifie',
+                               (note_id, photo, content, at, at))
+            connection.execute('DELETE FROM notes_visages WHERE note = ? AND eclairci IS NULL', (note_id,))
+            connection.executemany(
+                'INSERT OR REPLACE INTO notes_visages (note, visage, x, y, largeur, hauteur, vignette) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?)',
+                [(note_id, f['id'], f['x'], f['y'], f['largeur'], f['hauteur'], f['vignette']) for f in faces])
+        backup(connection, data_dir)
+    return True
+
+
+def settle_note(data_dir, note_id, moved):
+    """Visages d'une note relus dans Immich : {identifiant gardé: visage actuel}, éclaircis s'ils ont un nom"""
+    at = now()
+    with closing(connect(data_dir)) as connection:
+        with connection:
+            for old, face in moved.items():
+                connection.execute(
+                    'UPDATE OR REPLACE notes_visages SET visage = ?, x = ?, y = ?, largeur = ?, hauteur = ?, eclairci = ?, '
+                    'nom = ? WHERE note = ? AND visage = ?',
+                    (face['id'], face['x'], face['y'], face['largeur'], face['hauteur'], at if face['nom'] else None,
+                     face['nom'] or None, note_id, old))
+        backup(connection, data_dir)
+
+
+def close_note(data_dir, note_id, outcomes):
+    """Note close, et ses suggestions éclaircies : {suggestion: (visage, personne, nom)}"""
+    at = now()
+    with closing(connect(data_dir)) as connection:
+        with connection:
+            connection.execute('UPDATE notes SET close = ? WHERE id = ?', (at, note_id))
+            connection.executemany(
+                'UPDATE suggestions SET etat = ?, traite = ?, visage = ?, personne = ?, personne_nom = ? '
+                'WHERE id = ? AND etat = ?',
+                [(CLARIFIED, at, face, person, name, sid, NOTED) for sid, (face, person, name) in outcomes.items()])
+        backup(connection, data_dir)
+
+
+def withdraw_note(data_dir, note_id):
+    """Note ouverte effacée, ses suggestions de nouveau à relire ; faux si elle n'est pas ouverte"""
+    with closing(connect(data_dir)) as connection:
+        with connection:
+            done = connection.execute('DELETE FROM notes WHERE id = ? AND close IS NULL', (note_id,)).rowcount
+            if done:
+                connection.execute('DELETE FROM notes_visages WHERE note = ?', (note_id,))
+                connection.execute('UPDATE suggestions SET etat = ?, note = NULL WHERE note = ?', (PENDING, note_id))
+        if done:
+            backup(connection, data_dir)
+    return bool(done)
+
+
+def delete_note(data_dir, note_id):
+    with closing(connect(data_dir)) as connection:
+        with connection:
+            connection.execute('DELETE FROM notes_visages WHERE note = ?', (note_id,))
+            connection.execute('DELETE FROM notes WHERE id = ?', (note_id,))
+        backup(connection, data_dir)
