@@ -447,7 +447,8 @@ def accept():
             # Jamais un visage qui appartient déjà à une personne : ses groupes se traitent dans Immich
             raise Refusal(409, 'rattache', "Ce visage a été rattaché dans Immich entre-temps : vérifiez-le dans Immich.")
         person, name = person_for(person, new, folder, s)
-        edition.api_json(f"/faces/{face['id']}", method='PUT', data={'id': person})
+        # Immich attend la personne dans l'adresse et le visage dans le corps (reassignFacesById)
+        edition.api_json(f'/faces/{person}', method='PUT', data={'id': face['id']})
         changes = {'visage': face['id']}
     store.update_suggestion(folder, sid, changes | {'etat': 'acceptee', 'traite': store.now(), 'personne': person,
                                                    'personne_nom': name or ''}, 'etat = ?', (store.PENDING,))

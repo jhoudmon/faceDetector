@@ -4,7 +4,7 @@
 
 Le faux Immich reproduit Immich 3.4.2 : partage lu par sa clé (mot de passe : jeton exigé pour sa description), visages
 lus avec une clé d'API, aperçu d'une photo, personne créée, visage créé (201, sans identifiant), visage rattaché à une
-personne (PUT /faces/:id, face.update).
+personne (PUT /faces/:personne, visage dans le corps, face.update).
 """
 
 import io
@@ -147,11 +147,14 @@ class FakeImmich(BaseHTTPRequestHandler):
                                                           body['y'] + body['height'], body['personId'], 'manual'))
             return self.reply(201, None)
         if method == 'PUT' and url.path.startswith('/api/faces/'):
-            fid = url.path.split('/')[3]
+            pid = url.path.split('/')[3]
+            if pid not in FakeImmich.people:
+                return self.reply(400, {'message': 'Not found or no person.update access'})
             for f in FakeImmich.faces[PHOTO]:
-                if f['id'] == fid:
-                    f['person'] = {'id': body['id']}
-                    return self.reply(200, [{'id': body['id']}])
+                if f['id'] == body['id']:
+                    f['person'] = {'id': pid}
+                    return self.reply(200, {'id': pid, 'name': FakeImmich.people[pid]})
+            return self.reply(400, {'message': 'Not found or no person.create access'})
         return self.reply(404, {'message': 'Not found'})
 
 
@@ -300,7 +303,7 @@ class SuggestionsTest(unittest.TestCase):
         sent = self.send({'photo': PHOTO, 'visage': ISOLATED, 'nom': 'Marie Bodin'}).get_json()['suggestions'][0]
         response = self.review('accepter', {'id': sent['id'], 'personne': MARIE})
         self.assertEqual(200, response.status_code, response.get_json())
-        self.assertEqual(('PUT', f'/api/faces/{ISOLATED}', {'id': MARIE}), FakeImmich.requests[-1])
+        self.assertEqual(('PUT', f'/api/faces/{MARIE}', {'id': ISOLATED}), FakeImmich.requests[-1])
         accepted = response.get_json()['suggestion']
         self.assertEqual(('acceptee', MARIE, 'Marie Joséphine Fourmond'),
                          (accepted['etat'], accepted['personne'], accepted['personneNom']))
